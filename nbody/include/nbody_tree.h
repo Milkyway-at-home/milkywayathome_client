@@ -30,6 +30,10 @@ extern "C" {
 NBodyStatus nbMakeTree(const NBodyCtx*, NBodyState*);    /* construct tree structure */
 NBodyStatus nbSidmNeighbors(const NBodyCtx*, NBodyState*); /* neighbor search on the pre-step positions */
 
+/* SIDM halo channel pieces, exposed for the tests. */
+mwvector nbSidmDrawHaloVelocity(dsfmt_t* prng, mwvector pos, real sigmaR, real sigmaT);
+real nbSidmHaloKick(Body* p, dsfmt_t* prng, mwvector u);
+
 #if 0
 void registerFindRCrit(lua_State* luaSt);
 #endif

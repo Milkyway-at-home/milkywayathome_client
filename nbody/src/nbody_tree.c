@@ -243,7 +243,8 @@ static int nbNearestNeighborsOptimized(const NBodyTree* t, const Body* p, Body**
     return pq->size;
 }
 
-/* Box-Muller transform to generate a standard normal random variable. */
+/* Box-Muller transform to generate a standard normal random variable (Eq. 26).
+ * mwXrandom draws from the open interval (0, 1), so the log is finite. */
 static real sidmUnitGaussian(dsfmt_t* prng)
 {
     real u1 = (real) mwXrandom(prng, 0.0, 1.0);
@@ -266,11 +267,12 @@ static mwvector sidmRandomDirection(dsfmt_t* prng)
     return vec;
 }
 
-/* 1D dispersion of a flat rotation curve at this particle.
- * Circular speed is the square root of (inward Milky Way acceleration times
- * the distance from the galactic center). Dispersion is that speed divided
- * by the square root of 2. A null potential returns 0 and does not read the
- * unset potential. A position at the origin has no direction, so it returns 0. */
+/* Isothermal path (Eq. 7): 1D dispersion of a flat rotation curve at this
+ * particle. Circular speed is the square root of (inward Milky Way acceleration
+ * times the distance from the galactic center). Dispersion is that speed
+ * divided by the square root of 2. A null potential returns 0 and does not read
+ * the unset potential. A position at the origin has no direction, so it
+ * returns 0. */
 static real sidmHaloSigma(const NBodyCtx* ctx, mwvector pos, real time)
 {
     real limit;
@@ -297,38 +299,115 @@ static real sidmHaloSigma(const NBodyCtx* ctx, mwvector pos, real time)
     return mw_sqrt(inward * r / 2.0);
 }
 
-/* Halo as a heat sink. Each halo-velocity component is an independent Gaussian
- * with mean 0 and dispersion v_c/sqrt(2). The scatter is elastic and isotropic
- * in the center-of-mass frame. Only the simulation particle is updated. The
- * kinetic energy it loses is what the halo absorbs:
- * 1/2 m (v_before^2 - v_after^2), in simulation units. A negative value means
- * a fast halo particle heated this body. Baryons do not scatter. */
-static real sidmHaloScatter(Body* p, dsfmt_t* prng, real sigma)
+/* Radial and tangential widths of the halo velocity distribution at pos
+ * (Eq. 6). Returns 0 for both where there is no halo channel. */
+static void sidmHaloWidths(const NBodyCtx* ctx, mwvector pos, real time,
+                           real* sigmaR, real* sigmaT)
+{
+    *sigmaR = 0.0;
+    *sigmaT = 0.0;
+
+    switch (ctx->sidmDispersion)
+    {
+        case SidmDispersionConstant:
+            *sigmaR = ctx->sidmVelDisp;
+            *sigmaT = ctx->sidmVelDisp;
+            break;
+
+        case SidmDispersionJeans:
+            /* Until the Jeans grid is built, jeans uses the isothermal widths. */
+        case SidmDispersionIsothermal:
+            *sigmaR = sidmHaloSigma(ctx, pos, time);
+            *sigmaT = *sigmaR;
+            break;
+
+        case InvalidSidmDispersion:
+        default:
+            mw_fail("Invalid sidmDispersion %d\n", (int) ctx->sidmDispersion);
+    }
+}
+
+/* One halo partner velocity u (Eq. 25): w is three standard normals, and
+ * u = sigma_t w + (sigma_r - sigma_t)(w . rhat) rhat. Along rhat this is
+ * sigma_r w_r; across rhat it is sigma_t times a 2D standard normal. That is
+ * Eq. 24 without the angles, so it also works on the z-axis. At the origin
+ * there is no rhat, and the draw is isotropic with sigma_r. */
+mwvector nbSidmDrawHaloVelocity(dsfmt_t* prng, mwvector pos, real sigmaR, real sigmaT)
+{
+    mwvector w;
+    real r;
+    real wr;
+    mwvector rhat;
+    mwvector u;
+
+    SET_VECTOR(w, sidmUnitGaussian(prng), sidmUnitGaussian(prng), sidmUnitGaussian(prng));
+
+    r = mw_absv(pos);
+    if (!(r > 0.0))
+    {
+        return mw_mulvs(w, sigmaR);
+    }
+
+    rhat = mw_mulvs(pos, inv(r));
+    wr = mw_dotv(w, rhat);
+    SET_VECTOR(u,
+               sigmaT * X(w) + (sigmaR - sigmaT) * wr * X(rhat),
+               sigmaT * Y(w) + (sigmaR - sigmaT) * wr * Y(rhat),
+               sigmaT * Z(w) + (sigmaR - sigmaT) * wr * Z(rhat));
+    return u;
+}
+
+/* Halo kick (Eq. 31) with the same u that set the halo probability. The halo
+ * partner has the particle's mass, the scatter is elastic and isotropic in the
+ * center-of-mass frame, and only the simulation particle changes. Returns the
+ * kinetic energy the particle lost to the halo (Eq. 32),
+ * 1/2 m (|v|^2 - |v'|^2), in SMU (kpc/Gyr)^2. A negative value means a fast
+ * halo particle heated it. Baryons do not scatter. */
+real nbSidmHaloKick(Body* p, dsfmt_t* prng, mwvector u)
 {
     mwvector v = Vel(p);
     real v2Before = mw_sqrv(v);
-    mwvector vh;
     mwvector dir;
     real rel;
     mwvector vNew;
 
-    if (p->bodynode.type > -1 || !(sigma > 0.0))
+    if (p->bodynode.type > -1)
         return 0.0;
 
-    SET_VECTOR(vh,
-               sigma * sidmUnitGaussian(prng),
-               sigma * sidmUnitGaussian(prng),
-               sigma * sidmUnitGaussian(prng));
     dir = sidmRandomDirection(prng);
-    rel = mw_distv(v, vh);
+    rel = mw_distv(v, u);
 
     SET_VECTOR(vNew,
-               0.5 * (X(v) + X(vh)) + 0.5 * rel * X(dir),
-               0.5 * (Y(v) + Y(vh)) + 0.5 * rel * Y(dir),
-               0.5 * (Z(v) + Z(vh)) + 0.5 * rel * Z(dir));
+               0.5 * (X(v) + X(u)) + 0.5 * rel * X(dir),
+               0.5 * (Y(v) + Y(u)) + 0.5 * rel * Y(dir),
+               0.5 * (Z(v) + Z(u)) + 0.5 * rel * Z(dir));
     Vel(p) = vNew;
 
     return 0.5 * Mass(p) * (v2Before - mw_sqrv(vNew));
+}
+
+/* SIDM supports the Milky Way potential with an NFW halo (Halo.nfw or
+ * Halo.nfwmass), or no potential at all, which has no halo channel. */
+static NBodyStatus sidmCheckPotential(const NBodyCtx* ctx)
+{
+    switch (ctx->potentialType)
+    {
+        case EXTERNAL_POTENTIAL_NONE:
+            return NBODY_SUCCESS;
+
+        case EXTERNAL_POTENTIAL_DEFAULT:
+            if (ctx->pot.halo.type == NFWHalo || ctx->pot.halo.type == NFWMassHalo)
+                return NBODY_SUCCESS;
+            mw_printf("SIDM is not supported for this halo (%s). SIDM needs Halo.nfw or Halo.nfwmass.\n",
+                      showHaloT(ctx->pot.halo.type));
+            return NBODY_USER_ERROR;
+
+        case EXTERNAL_POTENTIAL_CUSTOM_LUA:
+        default:
+            mw_printf("SIDM is not supported with a Lua function potential. "
+                      "Use Potential.create with Halo.nfw or Halo.nfwmass, or no potential.\n");
+            return NBODY_USER_ERROR;
+    }
 }
 
 /* Elastic scatter of two dark-matter particles. Momentum and kinetic energy
@@ -409,32 +488,26 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
     }
     const real localDensity = (volume > 0.0) ? neighborMass / volume : 0.0;
 
-    /* Halo density comes from the analytic profile at this position. A null
-     * potential leaves it unset, so the density is 0. Each halo velocity
-     * component is Gaussian with mean 0 and dispersion σ = v_c/√2. The
-     * relative speed in the probability is the Gaussian-weighted integral of
-     * |V - v|: σ √(2/π) exp(-v²/2σ²) + (v + σ²/v) erf(v / √2 σ),
-     * and σ √(8/π) at v = 0. */
-    real rho = 0.0;
+    /* Halo channel. Halo density comes from the analytic profile at this
+     * position; a null potential has no halo channel and draws nothing, so its
+     * random sequence is unchanged. Otherwise one halo velocity u is drawn
+     * (Eq. 25). It sets the halo probability (Eq. 27, not halved: halo
+     * particles never take a turn) and, if the halo channel wins, the kick.
+     * Partners are then distributed as f(u)|v - u|, as in a real gas. */
     const mwvector p_vel = Vel(p);
-    real v = mw_absv(p_vel);
-    const real sigma = sidmHaloSigma(ctx, pos0, time);
     const real cross_section = ctx->sidmCrossSection;
     const real dt = ctx->timestep;
     real halo_probability = 0.0;
+    mwvector haloVel = ZERO_VECTOR;
 
-    if (ctx->potentialType == EXTERNAL_POTENTIAL_DEFAULT)
-        rho = nbHaloDensity(&ctx->pot, pos0);
-    if (sigma > 0.0 && rho > 0.0) {
-        real v_rel;
-        if (v > 1.0e-4 * sigma) {
-            real term1 = mw_sqrt(2.0 / M_PI) * sigma * mw_exp(-sqr(v) / (2.0 * sqr(sigma)));
-            real term2 = (v + sqr(sigma) / v) * mw_erf(v / (mw_sqrt(2.0) * sigma));
-            v_rel = term1 + term2;
-        } else {
-            v_rel = sigma * mw_sqrt(8.0 / M_PI);
+    if (ctx->potentialType == EXTERNAL_POTENTIAL_DEFAULT) {
+        real rhoHalo = nbHaloDensity(&ctx->pot, pos0);
+        real sigmaR, sigmaT;
+        sidmHaloWidths(ctx, pos0, time, &sigmaR, &sigmaT);
+        if (rhoHalo > 0.0 && sigmaR > 0.0) {
+            haloVel = nbSidmDrawHaloVelocity(prng, pos0, sigmaR, sigmaT);
+            halo_probability = cross_section * rhoHalo * mw_distv(p_vel, haloVel) * dt;
         }
-        halo_probability = v_rel * cross_section * rho * dt;
     }
 
     /* Every found neighbor counts in the density above. p_n = (σ/m) ρ v_n Δt
@@ -530,7 +603,7 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
     }
     if (channel == -2) {
         int selfIndex = (int) (p - bodytab);
-        *haloEnergy += sidmHaloScatter(p, prng, sigma);
+        *haloEnergy += nbSidmHaloKick(p, prng, haloVel);
         if (selfIndex >= 0 && selfIndex < nbody)
             scattered[selfIndex] = TRUE;
         *nHalo += 1;
@@ -951,6 +1024,12 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
 
     if (!ctx->useSIDM)
         return NBODY_SUCCESS;
+
+    /* The potential does not exist when the Lua context is read, and a resumed
+     * run skips setup, so the halo is checked here, where every run passes. */
+    rc = sidmCheckPotential(ctx);
+    if (nbStatusIsFatal(rc))
+        return rc;
 
     rc = nbLoadTree(st);
     if (nbStatusIsFatal(rc))
