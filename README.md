@@ -61,6 +61,20 @@ Step 0.  Ensure proper packages are installed
     (OpenGL)     sudo apt-get install libglu1-mesa-dev freeglut3-dev mesa-common-dev
     (NCurses)    sudo apt-get install libncurses5-dev libncursesw5-dev
     (OpenSSL)    sudo apt-get install libssl-dev
+    (macOS)      xcode-select --install
+                 python3 -m pip install --user "cmake<4"     # Homebrew's cmake is 4.x
+                 export PATH="$(python3 -m site --user-base)/bin:$PATH"
+
+macOS notes:
+- Build outside conda (`conda deactivate` until no env is active). Conda compiler
+  packages export CC/CXX/CFLAGS (`-isystem $CONDA_PREFIX/include`), which CMake
+  picks up and which may not compile against the current macOS SDK. Or run
+  `env -u CC -u CXX -u CFLAGS -u CXXFLAGS -u LDFLAGS ./build_client.sh`.
+- Apple clang has no OpenMP, so N-body builds single-threaded. For OpenMP use
+  Homebrew LLVM: `brew install llvm`, then
+  `CC=$(brew --prefix llvm)/bin/clang CXX=$(brew --prefix llvm)/bin/clang++ ./build_client.sh`.
+- Binaries target the build machine's macOS by default. To support older releases,
+  set `MACOSX_DEPLOYMENT_TARGET=11.0` (10.7 or newer; N-body uses thread-local storage).
 
 Step 1.  Download all necessary files (Only need to git submodule if cross compiling with BOINC)
 ```
