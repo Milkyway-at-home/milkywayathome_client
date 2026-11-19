@@ -425,6 +425,12 @@ static int nbThawState(NBodyCtx* ctx, NBodyState* st, CheckpointHandle* cp)
     	clonePartialNBodyState(st, extractedSt);
         if (sizeOfData >= sizeof(*extractedSt))
             st->sidmPrng = extractedSt->sidmPrng;
+        else if (ctx->useSIDM)
+        {
+            mw_printf("Checkpoint predates SIDM; start a fresh run\n");
+            mwFreeA(extractedSt);
+            return TRUE;
+        }
     }
     
     /* Read the bodies */
@@ -542,6 +548,13 @@ static int nbStandardCheckpointRead(NBodyCtx* ctx, NBodyState* st, const char* f
     fread(extractedSt, sizeOfData, 1, f);
     if (sizeOfData >= sizeof(*extractedSt))
         st->sidmPrng = extractedSt->sidmPrng;
+    else if (ctx->useSIDM)
+    {
+        mw_printf("Checkpoint predates SIDM; start a fresh run\n");
+        mwFreeA(extractedSt);
+        fclose(f);
+        return TRUE;
+    }
     /* The checkpoint copy of this pointer belongs to the process that wrote it. */
     mwFreeA(st->sidmScattered);
     st->sidmScattered = NULL;

@@ -364,13 +364,14 @@ static void sidmNeighborScatter(Body* a, Body* b, dsfmt_t* prng)
     Vel(b) = n2;
 }
 
-/* improved print functions */
-int nbPrintNearestNeighborsOptimized(const NBodyTree* t, Body* p, int particle_id,
-                                     FILE* fdata, FILE* fdens, FILE* fhalo, const NBodyCtx* ctx,
-                                     NeighborPQ* pq, Body** neighbors, real* channelProb,
-                                     dsfmt_t* prng, real* haloEnergy,
-                                     Body* bodytab, int nbody, mwbool* scattered, int* nScatter, int* nHalo,
-                                     real time) {
+/* One SIDM turn for dark-matter particle p: find its neighbors, add up the
+ * channel probabilities, and scatter with at most one partner (a neighbor or
+ * the halo). Returns 0 for no scatter, 1 for a neighbor, 2 for the halo. */
+static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
+                               NeighborPQ* pq, Body** neighbors, real* channelProb,
+                               dsfmt_t* prng, real* haloEnergy,
+                               Body* bodytab, int nbody, mwbool* scattered, int* nScatter, int* nHalo,
+                               real time) {
     const int capacity = pq->capacity;
     const real cutoff = ctx->sidmRadius;
     int found = nbNearestNeighborsOptimized(t, p, neighbors, pq, SIDM_CUTOFF_RADIUS2(cutoff));
@@ -407,12 +408,6 @@ int nbPrintNearestNeighborsOptimized(const NBodyTree* t, Body* p, int particle_i
         }
     }
     const real localDensity = (volume > 0.0) ? neighborMass / volume : 0.0;
-
-    if (found > 0 && fdens && volume > 0.0) {
-        real radius = mw_absv(pos0);
-        /* 222288.47 solar masses per simulation mass unit. */
-        fprintf(fdens, "%.6f %.6f\n", localDensity * 222288.47, radius);
-    }
 
     /* Halo density comes from the analytic profile at this position. A null
      * potential leaves it unset, so the density is 0. Each halo velocity
@@ -487,14 +482,6 @@ int nbPrintNearestNeighborsOptimized(const NBodyTree* t, Body* p, int particle_i
     }
     if (halo_probability > 0.0)
         pSumEligible += halo_probability;
-
-    if (fdata) {
-        real scatterP = (pSumEligible > 0.0) ? P : 0.0;
-        fprintf(fdata, "%.6f\n", scatterP);
-    }
-    if (fhalo) {
-        fprintf(fhalo, "%.6f\n", halo_probability);
-    }
 
     int channel = -1;
     if (P > 0.0 && pSumEligible > 0.0) {
@@ -1011,28 +998,13 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
 
         /* Same time the external force uses, so a bar would be at this step. */
         real barTime = st->step * ctx->timestep - st->previousForwardTime;
-        FILE *fdata = fopen("data.txt", "a");
-        FILE *fdens = fopen("density.txt", "a");
-        FILE *fhalo = fopen("halo_prob.txt", "a");
         for (i = 0; i < st->nbody; i++) {
             /* Dark matter is type -1. Baryons and empty slots do not scatter. */
             if (scattered[i] || st->bodytab[i].bodynode.type > -1)
                 continue;
-            nbPrintNearestNeighborsOptimized(&st->tree, &st->bodytab[i], i, fdata, fdens, fhalo, ctx, &pq, neighbors, channelProb, &st->sidmPrng, &haloEnergy, st->bodytab, st->nbody, scattered, &nScatter, &nHalo, barTime);
+            sidmScatterParticle(&st->tree, &st->bodytab[i], ctx, &pq, neighbors, channelProb, &st->sidmPrng, &haloEnergy, st->bodytab, st->nbody, scattered, &nScatter, &nHalo, barTime);
         }
 
-        fclose(fdata);
-        fclose(fdens);
-        fclose(fhalo);
-
-        /* Per timestep: halo-scatter count, energy absorbed, neighbor-scatter count. */
-        {
-            FILE* fscatter = fopen("scattering_data.txt", "a");
-            if (fscatter) {
-                fprintf(fscatter, "%d %.9g %d\n", nHalo, haloEnergy, nScatter);
-                fclose(fscatter);
-            }
-        }
         mwFreeA(pq.neighbors);
         mwFreeA(pq.dists);
         mwFreeA(neighbors);

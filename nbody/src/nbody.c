@@ -448,6 +448,14 @@ int nbMain(const NBodyFlags* nbf)
         return rc;
     }
 
+    /* The SIDM scatter step exists only on the CPU path. */
+    if (ctx->useSIDM && NBODY_OPENCL && !nbf->noCL)
+    {
+        mw_printf("SIDM is not supported with OpenCL. Run with --disable-opencl or set useSIDM = false.\n");
+        destroyNBodyState(st);
+        return NBODY_USER_ERROR;
+    }
+
     NBodyState initialState = EMPTY_NBODYSTATE;
     //for the first run, just assume the best likelihood timestep will occur in middle of best-likelihood window
     //convert eff_best_like_start to the original best like start

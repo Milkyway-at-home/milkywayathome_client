@@ -219,6 +219,8 @@ void setInitialNBodyState(NBodyState* st, const NBodyCtx* ctx, Body* bodies, int
     /* The tests may step the system from an arbitrary place, so make sure this is 0'ed */
     st->acctab = (mwvector*) mwCallocA(nbody, sizeof(mwvector));
 
+    /* Never leave the SIDM generator unseeded. nbSetup reseeds with the run seed. */
+    dsfmt_init_gen_rand(&st->sidmPrng, NBODY_SIDM_DEFAULT_SEED);
 }
 
 void setRandomLMCNBodyState(NBodyState* st, int nShift, dsfmt_t* dsfmtState)

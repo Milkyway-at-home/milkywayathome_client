@@ -436,7 +436,10 @@ typedef struct MW_ALIGN_TYPE
   #endif /* NBODY_OPENCL */
     NBodyWorkSizes* workSizes;
 
-    /* dSFMT state for the SIDM Monte Carlo. Same generator as r_mag and vel_mag. */
+    /* dSFMT state for the SIDM Monte Carlo. Same generator as r_mag and vel_mag.
+     * Seeded with NBODY_SIDM_DEFAULT_SEED in setInitialNBodyState, then with the
+     * run seed (-e) in nbSetup and at step 0 of nbRunSystemPlain. Saved in
+     * checkpoints. */
     dsfmt_t sidmPrng;
 
     /* One entry per body. True if that body scattered on the most recent step.
@@ -445,6 +448,10 @@ typedef struct MW_ALIGN_TYPE
 } NBodyState;
 
 #define NBODYSTATE_TYPE "NBodyState"
+
+/* Seed for the SIDM generator of a state that never sees a run seed (Lua's
+ * st:step and the tests). An unseeded dSFMT returns -1.0 forever. */
+#define NBODY_SIDM_DEFAULT_SEED 34086709u
 
 #define EMPTY_NBODYSTATE { EMPTY_TREE, NULL, NULL, NULL, NULL, NULL, NULL,                  \
                            NULL, ZERO_VECTOR, ZERO_VECTOR,                                  \
