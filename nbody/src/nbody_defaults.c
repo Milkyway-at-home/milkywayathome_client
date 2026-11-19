@@ -99,6 +99,9 @@ const NBodyCtx defaultNBodyCtx =
     /* .sidmNeighbors   */  0,
     /* .sidmRadius      */  0.0,
     /* .sidmCrossSection*/  0.0,
+    /* .sidmDispersion  */  SidmDispersionJeans,
+    /* .sidmBeta        */  SidmBetaLudlow,
+    /* .sidmVelDisp     */  0.0,
 
     /* .pot             */  EMPTY_POTENTIAL
 };

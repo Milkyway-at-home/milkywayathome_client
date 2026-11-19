@@ -165,6 +165,24 @@ typedef enum
     Exact
 } criterion_t;
 
+/* Where the SIDM halo velocity widths come from (Lua sidmDispersion). */
+typedef enum
+{
+    InvalidSidmDispersion = InvalidEnum,
+    SidmDispersionJeans,        /* "jeans": sigma_r from the Jeans grid, sigma_t = sigma_r sqrt(1 - beta) */
+    SidmDispersionIsothermal,   /* "isothermal": sigma_r = sigma_t = sqrt(r g / 2) */
+    SidmDispersionConstant      /* "constant": sigma_r = sigma_t = sidmVelDisp */
+} SidmDispersion;
+
+/* Velocity anisotropy law used by the "jeans" path (Lua sidmBeta). */
+typedef enum
+{
+    InvalidSidmBeta = InvalidEnum,
+    SidmBetaLudlow,             /* "ludlow": Ludlow et al. 2011, Eq. 5 */
+    SidmBetaHansenStadel,       /* "hansen-stadel": Hansen & Stadel 2006, Eq. 3 */
+    SidmBetaZero                /* "zero": isotropic */
+} SidmBeta;
+
 
 typedef enum
 {
@@ -547,6 +565,11 @@ typedef struct MW_ALIGN_TYPE
     unsigned int sidmNeighbors;     /* neighbors used for the scatter probability */
     real sidmRadius;                /* interaction radius, kpc */
     real sidmCrossSection;          /* cross section, kpc^2 per structure mass */
+    /* Choices are enums, not strings: the context is copied byte for byte into
+     * checkpoints, so a string pointer would point at nothing after a resume. */
+    SidmDispersion sidmDispersion;  /* halo widths: jeans (default), isothermal, constant */
+    SidmBeta sidmBeta;              /* anisotropy for jeans: ludlow (default), hansen-stadel, zero */
+    real sidmVelDisp;               /* halo dispersion for constant, kpc/Gyr */
 
     Potential pot;
 
@@ -568,6 +591,7 @@ typedef struct MW_ALIGN_TYPE
                          {0.0, 0.0},                                                                          \
                          0, 0, 0,                                                                             \
                          FALSE, 0, 0.0, 0.0,                                                                  \
+                         InvalidSidmDispersion, InvalidSidmBeta, 0.0,                                         \
                          EMPTY_POTENTIAL}
 
 /* 1 cm^2/g -> kpc^2 per structure mass. 1 cm^2/g becomes 4.639155e-5. */

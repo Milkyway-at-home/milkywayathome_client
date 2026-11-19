@@ -57,6 +57,40 @@ const char* showCriterionT(criterion_t x)
     }
 }
 
+const char* showSidmDispersion(SidmDispersion x)
+{
+    switch (x)
+    {
+        case SidmDispersionJeans:
+            return "jeans";
+        case SidmDispersionIsothermal:
+            return "isothermal";
+        case SidmDispersionConstant:
+            return "constant";
+        case InvalidSidmDispersion:
+            return "InvalidSidmDispersion";
+        default:
+            return "Bad SidmDispersion";
+    }
+}
+
+const char* showSidmBeta(SidmBeta x)
+{
+    switch (x)
+    {
+        case SidmBetaLudlow:
+            return "ludlow";
+        case SidmBetaHansenStadel:
+            return "hansen-stadel";
+        case SidmBetaZero:
+            return "zero";
+        case InvalidSidmBeta:
+            return "InvalidSidmBeta";
+        default:
+            return "Bad SidmBeta";
+    }
+}
+
 const char* showSphericalT(spherical_t x)
 {
     switch (x)
@@ -548,6 +582,13 @@ char* showNBodyCtx(const NBodyCtx* ctx)
                      "  LMCDynaFric     = %s\n"
                      "  checkpointT     = %d\n"
                      "  nStep           = %u\n"
+                     "  useSIDM         = %s\n"
+                     "  sidmNeighbors   = %u\n"
+                     "  sidmRadius      = %f\n"
+                     "  sidmCrossSection = %g\n"
+                     "  sidmDispersion  = %s\n"
+                     "  sidmBeta        = %s\n"
+                     "  sidmVelDisp     = %f\n"
                      "  potentialType   = %s\n"
                      "  pot = %s\n"
                      "};\n",
@@ -568,6 +609,13 @@ char* showNBodyCtx(const NBodyCtx* ctx)
                      showBool(ctx->LMCDynaFric),
                      (int) ctx->checkpointT,
                      ctx->nStep,
+                     showBool(ctx->useSIDM),
+                     ctx->sidmNeighbors,
+                     ctx->sidmRadius,
+                     ctx->sidmCrossSection,
+                     showSidmDispersion(ctx->sidmDispersion),
+                     showSidmBeta(ctx->sidmBeta),
+                     ctx->sidmVelDisp,
                      showExternalPotentialType(ctx->potentialType),
                      potBuf
             ))

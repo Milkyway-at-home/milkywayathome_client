@@ -21,9 +21,13 @@ for i = 2, #args do
    print("Trying ", args[i])
    nbodyArgs.input = args[i]
 
-   local output, exitCode = runSimple(nbodyArgs)
+   -- Judge by what --verify-file prints. io.popen gives no exit status, so
+   -- the second value from runSimple is always nil.
+   local output = runSimple(nbodyArgs)
+   local rejected = string.find(output, "File failed", 1, true) ~= nil
+                    and string.find(output, "File is OK", 1, true) == nil
 
-   if exitCode == 0 then
+   if not rejected then
       eprintf("Input '%s' should have failed but did not\n", args[i])
       failCount = failCount + 1
    else

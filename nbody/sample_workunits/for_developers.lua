@@ -83,6 +83,9 @@ UseSIDM = true                    -- -- Include dark matter self-scattering     
 SIDM_neighbors = 32                -- -- Number of neighbors to use for SIDM self-scattering                   -- --
 SIDM_interaction_radius = 0.1      -- -- Interaction radius for SIDM self-scattering (kpc)                     -- --
 SIDM_cross_section = 1.0            -- -- Cross section for SIDM self-scattering (cm^2/g)                      -- --
+SIDM_dispersion = "jeans"           -- -- Halo velocity widths: "jeans", "isothermal" or "constant"            -- --
+SIDM_beta = "ludlow"                -- -- Anisotropy for "jeans": "ludlow", "hansen-stadel" or "zero"          -- --
+SIDM_vel_disp = 0.0                 -- -- Halo dispersion for "constant" only (kpc/Gyr), must be > 0 then      -- --
 -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
 
 arg = { ... } -- -- TAKING USER INPUT
@@ -375,7 +378,10 @@ function makeContext()
       useSIDM          = UseSIDM,
       sidmNeighbors    = SIDM_neighbors,
       sidmRadius       = SIDM_interaction_radius,
-      sidmCrossSection = SIDM_cross_section
+      sidmCrossSection = SIDM_cross_section,
+      sidmDispersion   = SIDM_dispersion,
+      sidmBeta         = SIDM_beta,
+      sidmVelDisp      = SIDM_vel_disp
    }
 end
 

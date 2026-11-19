@@ -56,6 +56,44 @@ static int setCriterionT(lua_State* luaSt, void* v)
     return 0;
 }
 
+static const MWEnumAssociation sidmDispersionOptions[] =
+{
+    { "jeans",          SidmDispersionJeans      },
+    { "isothermal",     SidmDispersionIsothermal },
+    { "constant",       SidmDispersionConstant   },
+    END_MW_ENUM_ASSOCIATION
+};
+
+static const MWEnumAssociation sidmBetaOptions[] =
+{
+    { "ludlow",         SidmBetaLudlow       },
+    { "hansen-stadel",  SidmBetaHansenStadel },
+    { "zero",           SidmBetaZero         },
+    END_MW_ENUM_ASSOCIATION
+};
+
+static int getSidmDispersion(lua_State* luaSt, void* v)
+{
+    return pushEnum(luaSt, sidmDispersionOptions, *(SidmDispersion*) v);
+}
+
+static int setSidmDispersion(lua_State* luaSt, void* v)
+{
+    *(SidmDispersion*) v = checkEnum(luaSt, sidmDispersionOptions, 3);
+    return 0;
+}
+
+static int getSidmBeta(lua_State* luaSt, void* v)
+{
+    return pushEnum(luaSt, sidmBetaOptions, *(SidmBeta*) v);
+}
+
+static int setSidmBeta(lua_State* luaSt, void* v)
+{
+    *(SidmBeta*) v = checkEnum(luaSt, sidmBetaOptions, 3);
+    return 0;
+}
+
 NBodyCtx* checkNBodyCtx(lua_State* luaSt, int idx)
 {
     return (NBodyCtx*) mw_checknamedudata(luaSt, idx, NBODYCTX_TYPE);
@@ -85,6 +123,8 @@ static int createNBodyCtx(lua_State* luaSt)
 {
     static NBodyCtx ctx;
     static const char* criterionName = NULL;
+    static const char* sidmDispersionName = NULL;
+    static const char* sidmBetaName = NULL;
     real nStepf = 0.0;
 
     static const MWNamedArg argTable[] =
@@ -149,10 +189,15 @@ static int createNBodyCtx(lua_State* luaSt)
             { "sidmNeighbors",   LUA_TNUMBER, UINT_TYPE, FALSE, &ctx.sidmNeighbors,     1 },
             { "sidmRadius",      LUA_TNUMBER, NULL,      FALSE, &ctx.sidmRadius,        1 },
             { "sidmCrossSection",LUA_TNUMBER, NULL,      FALSE, &ctx.sidmCrossSection,  1 },
+            { "sidmDispersion",  LUA_TSTRING, NULL,      FALSE, &sidmDispersionName,    1 },
+            { "sidmBeta",        LUA_TSTRING, NULL,      FALSE, &sidmBetaName,          1 },
+            { "sidmVelDisp",     LUA_TNUMBER, NULL,      FALSE, &ctx.sidmVelDisp,       1 },
             END_MW_NAMED_ARG
         };
 
     criterionName = NULL;
+    sidmDispersionName = NULL;
+    sidmBetaName = NULL;
     ctx = defaultNBodyCtx;
 
     if (lua_gettop(luaSt) != 1)
@@ -167,9 +212,19 @@ static int createNBodyCtx(lua_State* luaSt)
         ctx.criterion = readCriterion(luaSt, criterionName);
     }
 
-    /* Lua supplies the cross section in cm^2/g. The search uses kpc^2 per structure mass. */
+    /* Everything that can be checked from the settings alone fails here, before
+     * any work. The halo type is checked when the Jeans grid is built, because
+     * the potential does not exist yet and a resumed run skips this. */
     if (ctx.useSIDM)
     {
+        if (sidmDispersionName) /* Not required: default "jeans" */
+        {
+            ctx.sidmDispersion = (SidmDispersion) readEnum(luaSt, sidmDispersionOptions, sidmDispersionName);
+        }
+        if (sidmBetaName) /* Not required: default "ludlow" */
+        {
+            ctx.sidmBeta = (SidmBeta) readEnum(luaSt, sidmBetaOptions, sidmBetaName);
+        }
         if (ctx.sidmNeighbors < 1)
         {
             return luaL_error(luaSt, "sidmNeighbors must be at least 1");
@@ -178,6 +233,11 @@ static int createNBodyCtx(lua_State* luaSt)
         {
             return luaL_error(luaSt, "sidmRadius must be positive");
         }
+        if (ctx.sidmDispersion == SidmDispersionConstant && !(ctx.sidmVelDisp > 0.0))
+        {
+            return luaL_error(luaSt, "sidmVelDisp (kpc/Gyr) must be positive when sidmDispersion is \"constant\"");
+        }
+        /* Lua supplies the cross section in cm^2/g. The search uses kpc^2 per structure mass. */
         ctx.sidmCrossSection *= NBODY_CM2_PER_G_TO_KPC2_PER_SMU;
     }
 
@@ -333,9 +393,12 @@ static const Xet_reg_pre gettersNBodyCtx[] =
     { "coulomb_log",     getNumber,     offsetof(NBodyCtx, coulomb_log)    },
     { "calibrationRuns", getNumber,     offsetof(NBodyCtx, calibrationRuns)},
     { "useSIDM",         getBool,       offsetof(NBodyCtx, useSIDM)        },
-    { "sidmNeighbors",   getNumber,     offsetof(NBodyCtx, sidmNeighbors)  },
+    { "sidmNeighbors",   getUInt,       offsetof(NBodyCtx, sidmNeighbors)  },
     { "sidmRadius",      getNumber,     offsetof(NBodyCtx, sidmRadius)     },
     { "sidmCrossSection",getNumber,     offsetof(NBodyCtx, sidmCrossSection)},
+    { "sidmDispersion",  getSidmDispersion, offsetof(NBodyCtx, sidmDispersion)},
+    { "sidmBeta",        getSidmBeta,   offsetof(NBodyCtx, sidmBeta)       },
+    { "sidmVelDisp",     getNumber,     offsetof(NBodyCtx, sidmVelDisp)    },
     { NULL, NULL, 0 }
 };
 
@@ -390,9 +453,12 @@ static const Xet_reg_pre settersNBodyCtx[] =
     { "coulomb_log",     setNumber,     offsetof(NBodyCtx, coulomb_log)    },
     { "calibrationRuns", setNumber,     offsetof(NBodyCtx, calibrationRuns)},
     { "useSIDM",         setBool,       offsetof(NBodyCtx, useSIDM)        },
-    { "sidmNeighbors",   setNumber,     offsetof(NBodyCtx, sidmNeighbors)  },
+    { "sidmNeighbors",   setUInt,       offsetof(NBodyCtx, sidmNeighbors)  },
     { "sidmRadius",      setNumber,     offsetof(NBodyCtx, sidmRadius)     },
     { "sidmCrossSection",setNumber,     offsetof(NBodyCtx, sidmCrossSection)},
+    { "sidmDispersion",  setSidmDispersion, offsetof(NBodyCtx, sidmDispersion)},
+    { "sidmBeta",        setSidmBeta,   offsetof(NBodyCtx, sidmBeta)       },
+    { "sidmVelDisp",     setNumber,     offsetof(NBodyCtx, sidmVelDisp)    },
     { NULL, NULL, 0 }
 };
 

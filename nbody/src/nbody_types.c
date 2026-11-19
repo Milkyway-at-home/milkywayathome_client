@@ -831,6 +831,9 @@ int equalNBodyCtx(const NBodyCtx* ctx1, const NBodyCtx* ctx2)
         && feqWithNan(ctx1->useSIDM, ctx2->useSIDM)
         && feqWithNan(ctx1->sidmNeighbors, ctx2->sidmNeighbors)
         && feqWithNan(ctx1->sidmRadius, ctx2->sidmRadius)
-        && feqWithNan(ctx1->sidmCrossSection, ctx2->sidmCrossSection);
+        && feqWithNan(ctx1->sidmCrossSection, ctx2->sidmCrossSection)
+        && ctx1->sidmDispersion == ctx2->sidmDispersion
+        && ctx1->sidmBeta == ctx2->sidmBeta
+        && feqWithNan(ctx1->sidmVelDisp, ctx2->sidmVelDisp);
 }
 
