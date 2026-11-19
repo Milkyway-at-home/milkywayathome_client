@@ -23,6 +23,7 @@ along with Milkyway@Home.  If not, see <http://www.gnu.org/licenses/>.
 #include "milkyway_util.h"
 #include "nbody_util.h"
 #include "nbody_types.h"
+#include "nbody_sidm_jeans.h"
 #include "nbody_show.h"
 #include "nbody_defaults.h"
 
@@ -112,8 +113,7 @@ int destroyNBodyState(NBodyState* st)
     freeFreeCells(st->freeCell);
     //mw_printf("After Free Cells\n");
     mwFreeA(st->bodytab);
-    mwFreeA(st->sidmScattered);
-    st->sidmScattered = NULL;
+    nbFreeSidmState(st);
     //mw_printf("After Free bodytab\n");
     mwFreeA(st->bestLikelihoodBodyTab);
     //mw_printf("After Free bestLikeTabl\n");
@@ -182,6 +182,14 @@ int destroyNBodyState(NBodyState* st)
     //mw_printf("After nbDetachSharedScene\n");
 
     return failed;
+}
+
+void nbFreeSidmState(NBodyState* st)
+{
+    mwFreeA(st->sidmScattered);
+    st->sidmScattered = NULL;
+    nbSidmJeansFree(st->sidmJeans);
+    st->sidmJeans = NULL;
 }
 
 void setInitialNBodyState(NBodyState* st, const NBodyCtx* ctx, Body* bodies, int nbody)
@@ -581,10 +589,8 @@ void cloneNBodyState(NBodyState* st, const NBodyState* oldSt)
     st->LMCpos = oldSt->LMCpos;
     st->LMCvel = oldSt->LMCvel;
     st->sidmPrng = oldSt->sidmPrng;
-    /* The flag array is rebuilt on the next SIDM step. The checkpoint copy of
-     * the pointer belongs to the process that wrote it. */
-    mwFreeA(st->sidmScattered);
-    st->sidmScattered = NULL;
+    /* The flags and the Jeans grid are rebuilt on the next SIDM step. */
+    nbFreeSidmState(st);
 
     if (st->ci)
     {
@@ -630,11 +636,10 @@ void clonePartialNBodyState(NBodyState* st, const NBodyState* oldSt)
     st->treeIncest = oldSt->treeIncest;
     st->tree.structureError = oldSt->tree.structureError;
 
-    /* The checkpoint copy of this pointer belongs to the process that wrote it.
-     * sidmPrng is restored by the caller when the saved state is large enough
-     * to contain it. */
-    mwFreeA(st->sidmScattered);
-    st->sidmScattered = NULL;
+    /* The checkpoint copies of the SIDM pointers belong to the process that
+     * wrote it. sidmPrng is restored by the caller when the saved state is
+     * large enough to contain it. */
+    nbFreeSidmState(st);
 
     assert(nbody > 0);
     assert(st->bodytab == NULL && st->acctab == NULL);

@@ -28,6 +28,7 @@ along with Milkyway@Home.  If not, see <http://www.gnu.org/licenses/>.
 #include "nbody_lua_types.h"
 #include "milkyway_util.h"
 #include "nbody_density.h"
+#include "nbody_sidm_jeans.h"
 
 #if defined(__GNUC__) && !defined(__INTEL_COMPILER)
 #pragma GCC diagnostic ignored "-Wfloat-equal"
@@ -306,9 +307,13 @@ static real sidmHaloSigma(const NBodyCtx* ctx, mwvector pos, real time)
 }
 
 /* Radial and tangential widths of the halo velocity distribution at pos
- * (Eq. 6). Returns 0 for both where there is no halo channel. */
-static void sidmHaloWidths(const NBodyCtx* ctx, mwvector pos, real time,
-                           real* sigmaR, real* sigmaT)
+ * (Eq. 6), from the path sidmDispersion chooses:
+ *   constant:   sigma_r = sigma_t = sidmVelDisp
+ *   isothermal: sigma_r = sigma_t = sqrt(r g / 2)              (Eq. 7)
+ *   jeans:      sigma_r from the grid, sigma_t = sigma_r sqrt(1 - beta)
+ * Returns 0 for both where there is no halo channel. */
+static void sidmHaloWidths(const NBodyCtx* ctx, const NBodySidmJeansGrid* jeans,
+                           mwvector pos, real time, real* sigmaR, real* sigmaT)
 {
     *sigmaR = 0.0;
     *sigmaT = 0.0;
@@ -321,7 +326,10 @@ static void sidmHaloWidths(const NBodyCtx* ctx, mwvector pos, real time,
             break;
 
         case SidmDispersionJeans:
-            /* Until the Jeans grid is built, jeans uses the isothermal widths. */
+            if (jeans)
+                nbSidmJeansLookup(jeans, pos, sigmaR, sigmaT);
+            break;
+
         case SidmDispersionIsothermal:
             *sigmaR = sidmHaloSigma(ctx, pos, time);
             *sigmaT = *sigmaR;
@@ -455,6 +463,7 @@ static void sidmNeighborScatter(Body* a, Body* b, dsfmt_t* prng)
  * *probOut is P_i (Eq. 28), *foundOut the number of neighbors found, and
  * *haloDeltaE the energy the particle lost to the halo (Eq. 32, else 0). */
 static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
+                               const NBodySidmJeansGrid* jeans,
                                NeighborPQ* pq, Body** neighbors, real* channelProb,
                                dsfmt_t* prng, Body* bodytab, int nbody, mwbool* scattered,
                                real time, real* probOut, int* foundOut, real* haloDeltaE) {
@@ -511,7 +520,7 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
     if (ctx->potentialType == EXTERNAL_POTENTIAL_DEFAULT) {
         real rhoHalo = nbHaloDensity(&ctx->pot, pos0);
         real sigmaR, sigmaT;
-        sidmHaloWidths(ctx, pos0, time, &sigmaR, &sigmaT);
+        sidmHaloWidths(ctx, jeans, pos0, time, &sigmaR, &sigmaT);
         if (rhoHalo > 0.0 && sigmaR > 0.0) {
             haloVel = nbSidmDrawHaloVelocity(prng, pos0, sigmaR, sigmaT);
             halo_probability = cross_section * rhoHalo * mw_distv(p_vel, haloVel) * dt;
@@ -1024,6 +1033,18 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
     if (nbStatusIsFatal(rc))
         return rc;
 
+    /* The Jeans grid is built once per run, at its first SIDM step, from the
+     * acceleration at that time. A null potential builds nothing. */
+    if (ctx->sidmDispersion == SidmDispersionJeans
+        && ctx->potentialType == EXTERNAL_POTENTIAL_DEFAULT
+        && st->sidmJeans == NULL)
+    {
+        st->sidmJeans = nbSidmJeansBuild(&ctx->pot, ctx->sidmBeta,
+                                         st->step * ctx->timestep - st->previousForwardTime, &rc);
+        if (st->sidmJeans == NULL)
+            return nbStatusIsFatal(rc) ? rc : NBODY_ERROR;
+    }
+
     rc = nbLoadTree(st);
     if (nbStatusIsFatal(rc))
         return rc;
@@ -1100,7 +1121,7 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
 
             if (scattered[b])
                 continue;   /* hit as a partner earlier this step */
-            sidmScatterParticle(&st->tree, &st->bodytab[b], ctx, &pq, neighbors, channelProb,
+            sidmScatterParticle(&st->tree, &st->bodytab[b], ctx, st->sidmJeans, &pq, neighbors, channelProb,
                                 &st->sidmPrng, st->bodytab, st->nbody, scattered, barTime,
                                 &prob, &found, &haloDeltaE);
             if (prob > SIDM_LARGE_STEP_PROB)

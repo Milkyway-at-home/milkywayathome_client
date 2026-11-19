@@ -463,6 +463,11 @@ typedef struct MW_ALIGN_TYPE
     /* One entry per body. True if that body scattered on the most recent step.
      * Owned by the state. Not part of a checkpoint. */
     mwbool* sidmScattered;
+
+    /* Halo sigma_r(r, theta) for sidmDispersion "jeans", built at the first
+     * SIDM step of a run. Owned by the state. Not part of a checkpoint: a
+     * resumed run rebuilds it. */
+    struct NBodySidmJeansGrid* sidmJeans;
 } NBodyState;
 
 #define NBODYSTATE_TYPE "NBodyState"
@@ -479,7 +484,7 @@ typedef struct MW_ALIGN_TYPE
                            0,                                                               \
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, FALSE, FALSE, FALSE,      \
                            FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE,   \
-                           FALSE, FALSE, FALSE, 0, NULL, NULL, NULL, NULL, {0}, NULL}
+                           FALSE, FALSE, FALSE, 0, NULL, NULL, NULL, NULL, {0}, NULL, NULL}
 
 
 /* The context tracks settings of the simulation.  It should be set
@@ -678,6 +683,11 @@ NBodyStatus nbInitCL(NBodyState* st, const NBodyCtx* ctx, const CLRequest* clr);
 NBodyStatus nbInitNBodyStateCL(NBodyState* st, const NBodyCtx* ctx);
 
 int destroyNBodyState(NBodyState* st);
+
+/* Free what SIDM keeps on the state (flags, Jeans grid) and clear the
+ * pointers. Also used on a state just copied from a checkpoint, whose
+ * pointers belong to the process that wrote it. */
+void nbFreeSidmState(NBodyState* st);
 int nbDetachSharedScene(NBodyState* st);
 void setLMCShiftArray(NBodyState* st, mwvector* shiftArray, size_t shiftSize);
 void setLMCPosVel(NBodyState* st, mwvector PosArray, mwvector VelArray);

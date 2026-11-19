@@ -555,9 +555,8 @@ static int nbStandardCheckpointRead(NBodyCtx* ctx, NBodyState* st, const char* f
         fclose(f);
         return TRUE;
     }
-    /* The checkpoint copy of this pointer belongs to the process that wrote it. */
-    mwFreeA(st->sidmScattered);
-    st->sidmScattered = NULL;
+    /* The checkpoint copies of the SIDM pointers belong to the process that wrote it. */
+    nbFreeSidmState(st);
     mwFreeA(extractedSt); 
 
     supposedCheckpointSize = sizeof(NBodyCheckpointHeader) + 2*bodySize + likelihoodSize + traceSize + ShiftLMCSize + (ShiftLMCSize ? LMCPosVelSize : 0) + sizeOfData + sizeof(size_t) + sizeof(tail);
