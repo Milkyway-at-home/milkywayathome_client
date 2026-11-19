@@ -32,6 +32,13 @@ static mwvector vec3(real x, real y, real z)
     return v;
 }
 
+static real nbSidmTestGaussian(dsfmt_t* prng)
+{
+    real u1 = mwXrandom(prng, 0.0, 1.0);
+    real u2 = mwXrandom(prng, 0.0, 1.0);
+    return mw_sqrt(-2.0 * mw_log(u1)) * mw_cos(2.0 * M_PI * u2);
+}
+
 /* A context for tests that step the SIDM loop directly. */
 static NBodyCtx sidmTestCtx(void)
 {
@@ -274,6 +281,116 @@ static void testPotentialCheck(void)
     destroyNBodyState(&st);
 }
 
+/* N equal-mass dark particles uniform in the unit cube with Maxwellian
+ * velocities of 1D dispersion sigma. Seeded, so two calls give the same box. */
+static Body* makeUniformBox(int n, real sigma, uint32_t seed)
+{
+    Body* bodies = makeDarkBodies(n);
+    dsfmt_t prng;
+    int i;
+    dsfmt_init_gen_rand(&prng, seed);
+    for (i = 0; i < n; i++)
+    {
+        mwvector x, v;
+        x = vec3(mwXrandom(&prng, 0.0, 1.0), mwXrandom(&prng, 0.0, 1.0), mwXrandom(&prng, 0.0, 1.0));
+        v = vec3(sigma * nbSidmTestGaussian(&prng), sigma * nbSidmTestGaussian(&prng), sigma * nbSidmTestGaussian(&prng));
+        Pos(&bodies[i]) = x;
+        Vel(&bodies[i]) = v;
+    }
+    return bodies;
+}
+
+/* Plan, Phase 3: in a uniform box the scatter rate per particle matches
+ * Eq. 3, kappa rho <|v_i - v_j|> dt, within 5% at k = 16, 32 and 64. Elastic
+ * scatters keep the velocities Maxwellian, and the SIDM step does not move
+ * particles, so the box stays the same while the step repeats. Only particles
+ * at least 2.5 neighbor radii from every face are counted, so they and every
+ * neighbor that can pick them see a full sphere. */
+static void testUniformBoxRate(int k)
+{
+    const int n = 20000, steps = 200;
+    const real sigma = 1.0, target = 0.01;   /* about this many scatters per particle per step */
+    NBodyCtx ctx = sidmTestCtx();
+    NBodyState st = EMPTY_NBODYSTATE;
+    real rk = mw_cbrt(3.0 * 64 / (4.0 * M_PI * (real) n));
+    real margin = 2.5 * rk, outer = margin - 1.5 * rk;
+    int* inside = (int*) mwCallocA((size_t) n, sizeof(int));
+    int nInside = 0, nNear = 0, flags = 0, i, s, statusOk = 1;
+    real vsum2 = 0.0, rhoLocal, meanRel, rate, measured, se;
+    char what[128];
+
+    printf("Uniform box, k = %d (Eqs. 3, 5)\n", k);
+    ctx.sidmNeighbors = (unsigned int) k;
+    ctx.sidmRadius = 0.3;                  /* well past the k-th neighbor: lists are full */
+    ctx.sidmCrossSection = target / ((real) n * 4.0 * sigma / mw_sqrt(M_PI) * ctx.timestep);
+
+    setInitialNBodyState(&st, &ctx, makeUniformBox(n, sigma, TEST_SEED + 2), n);
+    for (i = 0; i < n; i++)
+    {
+        mwvector x = Pos(&st.bodytab[i]);
+        inside[i] = X(x) > margin && X(x) < 1.0 - margin
+                 && Y(x) > margin && Y(x) < 1.0 - margin
+                 && Z(x) > margin && Z(x) < 1.0 - margin;
+        nInside += inside[i];
+        nNear += X(x) > outer && X(x) < 1.0 - outer
+              && Y(x) > outer && Y(x) < 1.0 - outer
+              && Z(x) > outer && Z(x) < 1.0 - outer;
+        vsum2 += mw_sqrv(Vel(&st.bodytab[i]));
+    }
+    /* Exact rate (Eq. 3) from this sample: the density of the region the
+     * counted particles and their neighbors occupy, and the sample's own
+     * dispersion. A random box is a few percent denser or thinner in places,
+     * and the scatter rate follows the local density. */
+    rhoLocal = (real) nNear / cube(1.0 - 2.0 * outer);
+    meanRel = 4.0 * mw_sqrt(vsum2 / (3.0 * n)) / mw_sqrt(M_PI);
+    rate = ctx.sidmCrossSection * rhoLocal * meanRel * ctx.timestep;
+    for (s = 0; s < steps; s++)
+    {
+        if (nbStatusIsFatal(nbSidmNeighbors(&ctx, &st)))
+        {
+            statusOk = 0;
+            break;
+        }
+        for (i = 0; i < n; i++)
+            flags += inside[i] && st.sidmScattered[i];
+    }
+    measured = (real) flags / ((real) nInside * steps) / rate;
+    se = mw_sqrt((real) flags) / ((real) nInside * steps) / rate;
+    printf("    %d interior particles, local density %.4g x mean, %d scatters: rate = %.3f +- %.3f x exact\n",
+           nInside, rhoLocal / n, flags, measured, se);
+    snprintf(what, sizeof(what), "rate within 5%% of kappa rho <|dv|> dt at k = %d", k);
+    check(statusOk && fabs(measured - 1.0) < 0.05, what);
+    mwFreeA(inside);
+    destroyNBodyState(&st);
+}
+
+/* Same seed, same box: two runs give bit-identical velocities. */
+static void testReproducible(void)
+{
+    const int n = 4000;
+    NBodyCtx ctx = sidmTestCtx();
+    NBodyState a = EMPTY_NBODYSTATE, b = EMPTY_NBODYSTATE;
+    int s, same = 1;
+
+    printf("Reproducibility\n");
+    ctx.sidmCrossSection = 0.05 / ((real) n * 2.26 * ctx.timestep);
+    setInitialNBodyState(&a, &ctx, makeUniformBox(n, 1.0, TEST_SEED + 3), n);
+    setInitialNBodyState(&b, &ctx, makeUniformBox(n, 1.0, TEST_SEED + 3), n);
+    for (s = 0; s < 20; s++)
+    {
+        nbSidmNeighbors(&ctx, &a);
+        nbSidmNeighbors(&ctx, &b);
+    }
+    for (s = 0; s < n; s++)
+    {
+        if (memcmp(&Vel(&a.bodytab[s]), &Vel(&b.bodytab[s]), sizeof(mwvector)) != 0)
+            same = 0;
+    }
+    check(same, "same seed gives identical velocities after 20 steps");
+    destroyNBodyState(&a);
+    destroyNBodyState(&b);
+}
+
 int main(void)
 {
     testHaloDrawWidths();
@@ -281,6 +398,10 @@ int main(void)
     testHaloKickUsesSameDraw();
     testNullPotentialDrawsNothing();
     testPotentialCheck();
+    testUniformBoxRate(16);
+    testUniformBoxRate(32);
+    testUniformBoxRate(64);
+    testReproducible();
 
     if (failures)
         printf("%d SIDM check(s) failed\n", failures);

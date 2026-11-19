@@ -41,6 +41,12 @@ along with Milkyway@Home.  If not, see <http://www.gnu.org/licenses/>.
  */
 #define SIDM_CUTOFF_RADIUS2(radius) ((radius) * (radius))
 
+/* Warn once per process if more than SIDM_LARGE_STEP_SHARE of the dark-matter
+ * particles have a scatter probability above SIDM_LARGE_STEP_PROB in a step. */
+#define SIDM_LARGE_STEP_PROB 0.1
+#define SIDM_LARGE_STEP_SHARE 0.01
+static mwbool sidmWarnedLargeStep = FALSE;
+
 /* Priority queue struct for nearest neighbor calculations */
 typedef struct {
     Body** neighbors;
@@ -445,22 +451,27 @@ static void sidmNeighborScatter(Body* a, Body* b, dsfmt_t* prng)
 
 /* One SIDM turn for dark-matter particle p: find its neighbors, add up the
  * channel probabilities, and scatter with at most one partner (a neighbor or
- * the halo). Returns 0 for no scatter, 1 for a neighbor, 2 for the halo. */
+ * the halo). Returns 0 for no scatter, 1 for a neighbor, 2 for the halo.
+ * *probOut is P_i (Eq. 28), *foundOut the number of neighbors found, and
+ * *haloDeltaE the energy the particle lost to the halo (Eq. 32, else 0). */
 static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
                                NeighborPQ* pq, Body** neighbors, real* channelProb,
-                               dsfmt_t* prng, real* haloEnergy,
-                               Body* bodytab, int nbody, mwbool* scattered, int* nScatter, int* nHalo,
-                               real time) {
+                               dsfmt_t* prng, Body* bodytab, int nbody, mwbool* scattered,
+                               real time, real* probOut, int* foundOut, real* haloDeltaE) {
     const int capacity = pq->capacity;
     const real cutoff = ctx->sidmRadius;
     int found = nbNearestNeighborsOptimized(t, p, neighbors, pq, SIDM_CUTOFF_RADIUS2(cutoff));
-    
+
     const mwvector pos0 = Pos(p);
 
-    /* Sphere centered on this particle. A full neighbor list uses the
+    *probOut = 0.0;
+    *foundOut = found;
+    *haloDeltaE = 0.0;
+
+    /* Sphere centered on this particle (Eq. 2). A full neighbor list uses the
      * farthest neighbor, which is the smallest sphere that contains this
      * particle and those neighbors. A short list means the search stopped
-     * at the interaction radius, so the density uses that radius. */
+     * at the interaction radius, so the sphere has radius h. */
     real sphereRadius = 0.0;
     if (found > 0) {
         if (found == capacity) {
@@ -477,16 +488,13 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
     }
     const real volume = PI_4_3 * cube(sphereRadius);
 
-    /* Neighbors only. A full list is 32 particles. */
-    real neighborMass = 0.0;
-    if (found > 0) {
-        int k;
-        for (k = 0; k < found; k++) {
-            if (neighbors[k] == NULL) continue;
-            neighborMass += Mass(neighbors[k]);
-        }
-    }
-    const real localDensity = (volume > 0.0) ? neighborMass / volume : 0.0;
+    /* A sphere stretched to just reach the k-th neighbor has that neighbor on
+     * its edge, so k masses over its volume overestimate the density by
+     * k/(k-1) (3% at k = 32). A full list counts (k-1)/k of each share. A
+     * short list has the fixed radius h and is not corrected. */
+    const real shareScale = (found == capacity && capacity > 1)
+                          ? (real) (capacity - 1) / (real) capacity
+                          : 1.0;
 
     /* Halo channel. Halo density comes from the analytic profile at this
      * position; a null potential has no halo channel and draws nothing, so its
@@ -510,86 +518,72 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
         }
     }
 
-    /* Every found neighbor counts in the density above. p_n = (σ/m) ρ v_n Δt
-     * uses that density. A neighbor that already scattered this step is left
-     * out of S and out of the draw, so its rate is not given to the channels
-     * that remain. S is the sum of the remaining neighbor rates plus p_halo.
-     * P = 1 - exp(-S). u <= P scatters. The remaining channels are weighted
-     * by p and scaled so they sum to that same P. */
+    /* Neighbor channels (Eq. 5). Each neighbor j carries its own share of the
+     * local density, m_j / V, so the shares add up to the density once
+     * (Koda & Shapiro 2011). Every pair can be started from either side, by
+     * i's turn or by j's, so the pair probability is halved:
+     * p_ij = 1/2 kappa (m_j / V) |v_i - v_j| dt. The halo channel above is not
+     * halved, because halo particles never take a turn. A neighbor that already
+     * scattered this step is left out of S and out of the choice (E_i in
+     * Eq. 28). */
     real S = 0.0;
     int i;
     for (i = 0; i < found; i++) {
         channelProb[i] = 0.0;
-        if (neighbors[i] == NULL) continue;
+        if (neighbors[i] == NULL || !(volume > 0.0)) continue;
 
         Body* nb = neighbors[i];
-        const mwvector nb_vel = Vel(nb);
-        real rel_speed = mw_distv(nb_vel, p_vel);
-        real p_n = 0.0;
-        if (localDensity > 0.0)
-            p_n = cross_section * localDensity * rel_speed * dt;
-        if (!(p_n > 0.0))
-            p_n = 0.0;
-        channelProb[i] = p_n;
-        if (!(p_n > 0.0))
-            continue;
         int nbIndex = (int) (nb - bodytab);
         if (nbIndex >= 0 && nbIndex < nbody && scattered[nbIndex])
             continue;
-        S += p_n;
-    }
-    S += halo_probability;
 
-    real P = 1.0 - mw_exp(-S);
-
-    real pSumEligible = 0.0;
-    for (i = 0; i < found; i++) {
-        Body* nb;
-        int nbIndex;
-        if (neighbors[i] == NULL || !(channelProb[i] > 0.0)) continue;
-        nb = neighbors[i];
-        nbIndex = (int) (nb - bodytab);
-        if (nbIndex >= 0 && nbIndex < nbody && scattered[nbIndex])
-            continue;
-        pSumEligible += channelProb[i];
+        real rel_speed = mw_distv(Vel(nb), p_vel);
+        real p_n = 0.5 * cross_section * (shareScale * Mass(nb) / volume) * rel_speed * dt;
+        if (p_n > 0.0) {
+            channelProb[i] = p_n;
+            S += p_n;
+        }
     }
     if (halo_probability > 0.0)
-        pSumEligible += halo_probability;
+        S += halo_probability;
+
+    /* Expected number of scatters S in the step; the chance of at least one is
+     * P = 1 - exp(-S) (Eq. 28). Draw xi in [0, 1): xi > P is no scatter.
+     * Otherwise channel c is chosen with probability p_c / S: the first c whose
+     * running sum of p_c / S * P passes xi (Eq. 29). */
+    const real P = 1.0 - mw_exp(-S);
+    *probOut = P;
 
     int channel = -1;
-    if (P > 0.0 && pSumEligible > 0.0) {
-        real u = (real) mwXrandom(prng, 0.0, 1.0);
-        if (u <= P) {
+    if (S > 0.0) {
+        real xi = (real) mwXrandom(prng, 0.0, 1.0);
+        if (xi <= P) {
             real cumulative = 0.0;
             int lastChannel = -1;
             for (i = 0; i < found; i++) {
-                Body* nb;
-                int nbIndex;
-                if (neighbors[i] == NULL || !(channelProb[i] > 0.0)) continue;
-                nb = neighbors[i];
-                nbIndex = (int) (nb - bodytab);
-                if (nbIndex >= 0 && nbIndex < nbody && scattered[nbIndex])
-                    continue;
-                cumulative += channelProb[i] / pSumEligible * P;
+                if (!(channelProb[i] > 0.0)) continue;
+                cumulative += channelProb[i] / S * P;
                 lastChannel = i;
-                if (cumulative > u) {
+                if (cumulative > xi) {
                     channel = i;
                     break;
                 }
             }
             if (channel < 0 && halo_probability > 0.0) {
-                cumulative += halo_probability / pSumEligible * P;
+                cumulative += halo_probability / S * P;
                 lastChannel = -2;
-                if (cumulative > u)
+                if (cumulative > xi)
                     channel = -2;
             }
-            /* u == P lands on the last eligible channel. */
+            /* Rounding at xi == P lands on the last eligible channel. */
             if (channel < 0)
                 channel = lastChannel;
         }
     }
 
     if (channel >= 0) {
+        /* Pair kick (Eq. 30). Both particles are flagged and take no further
+         * part this step. */
         Body* partner = neighbors[channel];
         int selfIndex = (int) (p - bodytab);
         int partnerIndex = (int) (partner - bodytab);
@@ -598,15 +592,14 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
             scattered[selfIndex] = TRUE;
         if (partnerIndex >= 0 && partnerIndex < nbody)
             scattered[partnerIndex] = TRUE;
-        *nScatter += 1;
         return 1;
     }
     if (channel == -2) {
+        /* Halo kick with the u that set the halo probability (Eq. 31). */
         int selfIndex = (int) (p - bodytab);
-        *haloEnergy += nbSidmHaloKick(p, prng, haloVel);
+        *haloDeltaE = nbSidmHaloKick(p, prng, haloVel);
         if (selfIndex >= 0 && selfIndex < nbody)
             scattered[selfIndex] = TRUE;
-        *nHalo += 1;
         return 2;
     }
     return 0;
@@ -1043,11 +1036,11 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
         NeighborPQ pq;
         Body** neighbors;
         real* channelProb;
+        int* order;
         mwbool* scattered;
-        real haloEnergy = 0.0;
-        int nScatter = 0;
-        int nHalo = 0;
         int capacity = (int) ctx->sidmNeighbors;
+        int nDark = 0;
+        int nLargeP = 0;
 
         /* Kept on the state so the body output can record this step. */
         if (st->sidmScattered == NULL) {
@@ -1066,28 +1059,70 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
         pq.dists = (real*) mwMallocA((size_t) capacity * sizeof(real));
         neighbors = (Body**) mwCallocA((size_t) capacity, sizeof(Body*));
         channelProb = (real*) mwMallocA((size_t) capacity * sizeof(real));
-        if (pq.neighbors == NULL || pq.dists == NULL || neighbors == NULL || channelProb == NULL)
+        order = (int*) mwMallocA((size_t) st->nbody * sizeof(int));
+        if (pq.neighbors == NULL || pq.dists == NULL || neighbors == NULL || channelProb == NULL || order == NULL)
         {
             mwFreeA(pq.neighbors);
             mwFreeA(pq.dists);
             mwFreeA(neighbors);
             mwFreeA(channelProb);
+            mwFreeA(order);
             return NBODY_ERROR;
+        }
+
+        /* Dark matter is type -1. Baryons and empty slots do not take turns. */
+        for (i = 0; i < st->nbody; i++) {
+            if (st->bodytab[i].bodynode.type <= -1)
+                order[nDark++] = i;
+        }
+
+        /* Visit in a new random order each step (Fisher-Yates from the SIDM
+         * generator, so the same seed gives the same order). In index order,
+         * low-index particles always go first, find more unflagged neighbors,
+         * and start more scatters than high-index ones. */
+        for (i = nDark - 1; i > 0; i--) {
+            int j = (int) mwXrandom(&st->sidmPrng, 0.0, (real) (i + 1));
+            int tmp;
+            if (j > i)
+                j = i;
+            tmp = order[i];
+            order[i] = order[j];
+            order[j] = tmp;
         }
 
         /* Same time the external force uses, so a bar would be at this step. */
         real barTime = st->step * ctx->timestep - st->previousForwardTime;
-        for (i = 0; i < st->nbody; i++) {
-            /* Dark matter is type -1. Baryons and empty slots do not scatter. */
-            if (scattered[i] || st->bodytab[i].bodynode.type > -1)
-                continue;
-            sidmScatterParticle(&st->tree, &st->bodytab[i], ctx, &pq, neighbors, channelProb, &st->sidmPrng, &haloEnergy, st->bodytab, st->nbody, scattered, &nScatter, &nHalo, barTime);
+        for (i = 0; i < nDark; i++) {
+            int b = order[i];
+            real prob;
+            int found;
+            real haloDeltaE;
+
+            if (scattered[b])
+                continue;   /* hit as a partner earlier this step */
+            sidmScatterParticle(&st->tree, &st->bodytab[b], ctx, &pq, neighbors, channelProb,
+                                &st->sidmPrng, st->bodytab, st->nbody, scattered, barTime,
+                                &prob, &found, &haloDeltaE);
+            if (prob > SIDM_LARGE_STEP_PROB)
+                nLargeP++;
+        }
+
+        /* P = 1 - exp(-S) caps a particle at one scatter per step, so a large
+         * share of large probabilities means scatters are being lost. */
+        if (!sidmWarnedLargeStep && nDark > 0
+            && (real) nLargeP > SIDM_LARGE_STEP_SHARE * (real) nDark) {
+            mw_printf("Warning: on SIDM step %u, %.1f%% of dark-matter particles had a scatter "
+                      "probability above %.1f. Scatters are undercounted at this time step; "
+                      "use a smaller timestep or cross section. (Shown once.)\n",
+                      st->step, 100.0 * (real) nLargeP / (real) nDark, SIDM_LARGE_STEP_PROB);
+            sidmWarnedLargeStep = TRUE;
         }
 
         mwFreeA(pq.neighbors);
         mwFreeA(pq.dists);
         mwFreeA(neighbors);
         mwFreeA(channelProb);
+        mwFreeA(order);
     }
     return NBODY_SUCCESS;
 }
