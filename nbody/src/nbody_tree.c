@@ -27,6 +27,7 @@ along with Milkyway@Home.  If not, see <http://www.gnu.org/licenses/>.
 #include <lauxlib.h>
 #include "nbody_lua_types.h"
 #include "milkyway_util.h"
+#include "nbody_density.h"
 
 #if defined(__GNUC__) && !defined(__INTEL_COMPILER)
 #pragma GCC diagnostic ignored "-Wfloat-equal"
@@ -34,39 +35,43 @@ along with Milkyway@Home.  If not, see <http://www.gnu.org/licenses/>.
 
 /* subIndex: compute subcell index for body p in cell q. */
 
-/* Find k nearest neighbors (k=32) for body p using the NBodyTree.
- * Results are written into out[], sorted by distance (closest first).
- * Returns the number of neighbors actually found (≤32).
+/* Find the nearest dark-matter neighbors of body p.
+ * The neighbor count and interaction radius come from the context.
+ * Returns the number of neighbors actually found.
  */
-#define K 32
+#define SIDM_CUTOFF_RADIUS2(radius) ((radius) * (radius))
 
 /* Priority queue struct for nearest neighbor calculations */
 typedef struct {
-    Body* neighbors[K];
-    real dists[K];
+    Body** neighbors;
+    real* dists;
+    int capacity;       /* Neighbors to keep */
     int size;           /* Current number of neighbors */
+    real cutoff2;       /* Squared interaction radius */
     real worstDist;     /* Current worst distance in the heap */
 } NeighborPQ;
 
-/* create  priority queue */
-static void initPQ(NeighborPQ* pq) {
-    for (int i = 0; i < K; i++) {
+/* Reset a queue whose storage is already allocated for pq->capacity neighbors. */
+static void initPQ(NeighborPQ* pq, real cutoff2) {
+    for (int i = 0; i < pq->capacity; i++) {
         pq->neighbors[i] = NULL;
-        pq->dists[i] = HUGE_VAL;
+        pq->dists[i] = REAL_MAX;
     }
     pq->size = 0;
-    pq->worstDist = HUGE_VAL;
+    pq->cutoff2 = cutoff2;
+    /* Prune at the cutoff until the neighbor list is full. */
+    pq->worstDist = cutoff2;
 }
 
 /* Insert neighbor into priority queue if it's closer than current worst */
 static inline void insertNeighbor(NeighborPQ* pq, Body* b, real dist2) {
-    /* Skip dark matter or invalid bodies */
+    /* Dark matter is type -1. Skip light matter (type +1) and empty slots. */
     if (b == NULL || b->bodynode.type > -1) {
         return;
     }
     
     /* If queue isn't full, just add it */
-    if (pq->size < K) {
+    if (pq->size < pq->capacity) {
         int i = pq->size++;
         pq->neighbors[i] = b;
         pq->dists[i] = dist2;
@@ -88,7 +93,7 @@ static inline void insertNeighbor(NeighborPQ* pq, Body* b, real dist2) {
             i = parent;
         }
         
-        if (pq->size == K) {
+        if (pq->size == pq->capacity) {
             pq->worstDist = pq->dists[0]; /* Max-heap, root is largest */
         }
         return;
@@ -110,10 +115,10 @@ static inline void insertNeighbor(NeighborPQ* pq, Body* b, real dist2) {
         int right = 2 * i + 2;
         int largest = i;
         
-        if (left < K && pq->dists[left] > pq->dists[largest]) {
+        if (left < pq->capacity && pq->dists[left] > pq->dists[largest]) {
             largest = left;
         }
-        if (right < K && pq->dists[right] > pq->dists[largest]) {
+        if (right < pq->capacity && pq->dists[right] > pq->dists[largest]) {
             largest = right;
         }
         
@@ -134,50 +139,24 @@ static inline void insertNeighbor(NeighborPQ* pq, Body* b, real dist2) {
     pq->worstDist = pq->dists[0];
 }
 
-/* Sort neighbors by distance (ascending) using selection sort on small array */
-static void sortNeighbors(NeighborPQ* pq) {
-    for (int i = 0; i < pq->size - 1; i++) {
-        int minIdx = i;
-        for (int j = i + 1; j < pq->size; j++) {
-            if (pq->dists[j] < pq->dists[minIdx]) {
-                minIdx = j;
-            }
-        }
-        if (minIdx != i) {
-            /* Swap */
-            Body* tempB = pq->neighbors[i];
-            pq->neighbors[i] = pq->neighbors[minIdx];
-            pq->neighbors[minIdx] = tempB;
-            
-            real tempD = pq->dists[i];
-            pq->dists[i] = pq->dists[minIdx];
-            pq->dists[minIdx] = tempD;
-        }
-    }
-}
-
 /* Optimized bounding box distance calculation */
 static inline real boxDistanceSq(const mwvector* pPos, const mwvector* cPos, real halfSize) {
-    real dx = X(*pPos) - X(*cPos);
-    real dy = Y(*pPos) - Y(*cPos);
-    real dz = Z(*pPos) - Z(*cPos);
-    
-    dx = (dx > 0) ? mw_fmax(0.0, dx - halfSize) : mw_fmax(0.0, -dx - halfSize);
-    dy = (dy > 0) ? mw_fmax(0.0, dy - halfSize) : mw_fmax(0.0, -dy - halfSize);
-    dz = (dz > 0) ? mw_fmax(0.0, dz - halfSize) : mw_fmax(0.0, -dz - halfSize);
-    
-    return dx*dx + dy*dy + dz*dz;
+    real dx = mw_fmax(0.0, mw_abs(X(*pPos) - X(*cPos)) - halfSize);
+    real dy = mw_fmax(0.0, mw_abs(Y(*pPos) - Y(*cPos)) - halfSize);
+    real dz = mw_fmax(0.0, mw_abs(Z(*pPos) - Z(*cPos)) - halfSize);
+
+    return sqr(dx) + sqr(dy) + sqr(dz);
 }
 
 /* Recursive search with better pruning */
-static void searchNodeOptimized(const NBodyTree* t, const NBodyNode* node, 
-                                const mwvector* pPos, NeighborPQ* pq, real nodeSize) {
+static void searchNodeOptimized(const NBodyTree* t, const NBodyNode* node,
+                                const Body* self, const mwvector* pPos, NeighborPQ* pq, real nodeSize) {
     if (node == NULL) return;
     
     /* Early prune using bounding sphere of node */
     if (isCell(node)) {
         const NBodyCell* c = (const NBodyCell*) node;
-        real boxDist2 = boxDistanceSq(pPos, &Pos(c), nodeSize * 0.5f);
+        real boxDist2 = boxDistanceSq(pPos, &Pos(c), 0.5 * nodeSize);
         
         if (boxDist2 >= pq->worstDist) {
             return; /* Entire node is too far */
@@ -195,13 +174,10 @@ static void searchNodeOptimized(const NBodyTree* t, const NBodyNode* node,
                 children[childCount] = child;
                 if (isCell(child)) {
                     /* For cells, use bounding box distance */
-                    childDists[childCount] = boxDistanceSq(pPos, &Pos(child), nodeSize * 0.25f);
+                    childDists[childCount] = boxDistanceSq(pPos, &Pos(child), 0.25 * nodeSize);
                 } else {
                     /* For bodies, compute actual distance */
-                    real dx = X(Pos(child)) - X(*pPos);
-                    real dy = Y(Pos(child)) - Y(*pPos);
-                    real dz = Z(Pos(child)) - Z(*pPos);
-                    childDists[childCount] = dx*dx + dy*dy + dz*dz;
+                    childDists[childCount] = mw_sqrv(mw_subv(Pos(child), *pPos));
                 }
                 childCount++;
             }
@@ -229,167 +205,351 @@ static void searchNodeOptimized(const NBodyTree* t, const NBodyNode* node,
             if (childDists[i] >= pq->worstDist) {
                 break; /* Remaining children are even farther */
             }
-            searchNodeOptimized(t, children[i], pPos, pq, nodeSize * 0.5f);
+            searchNodeOptimized(t, children[i], self, pPos, pq, 0.5 * nodeSize);
         }
     } 
     else if (isBody(node)) {
         const Body* b = (const Body*) node;
         
-        /* Skip self and non-dark matter */
-        if (b->bodynode.type > -1) {
+        /* Keep dark matter only (type -1). Skip the particle itself. */
+        if (b == self || b->bodynode.type > -1) {
             return;
         }
         
         /* Compute squared distance */
-        real dx = X(Pos(b)) - X(*pPos);
-        real dy = Y(Pos(b)) - Y(*pPos);
-        real dz = Z(Pos(b)) - Z(*pPos);
-        real dist2 = dx*dx + dy*dy + dz*dz;
-        if (dist2 > 0.1) {
-               return;   // outside interaction range
-    }
+        real dist2 = mw_sqrv(mw_subv(Pos(b), *pPos));
+        if (dist2 > pq->cutoff2) {
+            return;   /* outside the interaction radius */
+        }
 
         insertNeighbor(pq, (Body*)b, dist2);
     }
 }
 
 /* Main function to find nearest neighbors */
-static int nbNearestNeighborsOptimized(const NBodyTree* t, const Body* p, Body* out[K]) {
-    NeighborPQ pq;
+static int nbNearestNeighborsOptimized(const NBodyTree* t, const Body* p, Body** out, NeighborPQ* pq, real cutoff2) {
     mwvector pPos = Pos(p);
     
-    initPQ(&pq);
+    initPQ(pq, cutoff2);
     
     /* Start recursive search from root */
-    searchNodeOptimized(t, (const NBodyNode*)t->root, &pPos, &pq, t->rsize);
-    
-    /* Sort neighbors by distance */
-    sortNeighbors(&pq);
+    searchNodeOptimized(t, (const NBodyNode*)t->root, p, &pPos, pq, t->rsize);
     
     /* Copy to output array */
-    for (int i = 0; i < pq.size; i++) {
-        out[i] = pq.neighbors[i];
+    for (int i = 0; i < pq->size; i++) {
+        out[i] = pq->neighbors[i];
     }
     
-    return pq.size;
+    return pq->size;
+}
+
+/* Box-Muller transform to generate a standard normal random variable. */
+static real sidmUnitGaussian(dsfmt_t* prng)
+{
+    real u1 = (real) mwXrandom(prng, 0.0, 1.0);
+    real u2 = (real) mwXrandom(prng, 0.0, 1.0);
+    return mw_sqrt(-2.0 * mw_log(u1)) * mw_cos(2.0 * M_PI * u2);
+}
+
+/* Uniform direction. Same rejection sampling the mixed-dwarf position draw uses. */
+static mwvector sidmRandomDirection(dsfmt_t* prng)
+{
+    mwvector vec;
+    real r2;
+
+    do {
+        vec = mwRandomUnitPoint(prng);
+        r2 = mw_sqrv(vec);
+    } while (r2 > 1.0 || r2 == 0.0);
+
+    mw_incmulvs(vec, inv(mw_sqrt(r2)));
+    return vec;
+}
+
+/* 1D dispersion of a flat rotation curve at this particle.
+ * Circular speed is the square root of (inward Milky Way acceleration times
+ * the distance from the galactic center). Dispersion is that speed divided
+ * by the square root of 2. A null potential returns 0 and does not read the
+ * unset potential. A position at the origin has no direction, so it returns 0. */
+static real sidmHaloSigma(const NBodyCtx* ctx, mwvector pos, real time)
+{
+    real limit;
+    real rTrue;
+    real r;
+    mwvector acc;
+    real inward;
+
+    if (ctx->potentialType != EXTERNAL_POTENTIAL_DEFAULT)
+        return 0.0;
+
+    /* Same floor nbExtAcceleration uses for the spherical radius. */
+    limit = mw_pow(2.0, -8.0);
+    rTrue = mw_absv(pos);
+    if (!(rTrue > 0.0))
+        return 0.0;
+
+    r = (rTrue <= limit) ? limit : rTrue;
+    acc = nbExtAcceleration(&ctx->pot, pos, time);
+    inward = mw_abs(mw_dotv(acc, pos)) / rTrue;
+    if (!(inward > 0.0))
+        return 0.0;
+
+    return mw_sqrt(inward * r / 2.0);
+}
+
+/* Halo as a heat sink. Each halo-velocity component is an independent Gaussian
+ * with mean 0 and dispersion v_c/sqrt(2). The scatter is elastic and isotropic
+ * in the center-of-mass frame. Only the simulation particle is updated. The
+ * kinetic energy it loses is what the halo absorbs:
+ * 1/2 m (v_before^2 - v_after^2), in simulation units. A negative value means
+ * a fast halo particle heated this body. Baryons do not scatter. */
+static real sidmHaloScatter(Body* p, dsfmt_t* prng, real sigma)
+{
+    mwvector v = Vel(p);
+    real v2Before = mw_sqrv(v);
+    mwvector vh;
+    mwvector dir;
+    real rel;
+    mwvector vNew;
+
+    if (p->bodynode.type > -1 || !(sigma > 0.0))
+        return 0.0;
+
+    SET_VECTOR(vh,
+               sigma * sidmUnitGaussian(prng),
+               sigma * sidmUnitGaussian(prng),
+               sigma * sidmUnitGaussian(prng));
+    dir = sidmRandomDirection(prng);
+    rel = mw_distv(v, vh);
+
+    SET_VECTOR(vNew,
+               0.5 * (X(v) + X(vh)) + 0.5 * rel * X(dir),
+               0.5 * (Y(v) + Y(vh)) + 0.5 * rel * Y(dir),
+               0.5 * (Z(v) + Z(vh)) + 0.5 * rel * Z(dir));
+    Vel(p) = vNew;
+
+    return 0.5 * Mass(p) * (v2Before - mw_sqrv(vNew));
+}
+
+/* Elastic scatter of two dark-matter particles. Momentum and kinetic energy
+ * of the pair are conserved. The relative-velocity direction is randomized.
+ * A baryon (type greater than -1) is refused. */
+static void sidmNeighborScatter(Body* a, Body* b, dsfmt_t* prng)
+{
+    real m1 = Mass(a);
+    real m2 = Mass(b);
+    real msum = m1 + m2;
+    if (a->bodynode.type > -1 || b->bodynode.type > -1 || !(msum > 0.0))
+        return;
+
+    mwvector v1 = Vel(a);
+    mwvector v2 = Vel(b);
+    real invMass = inv(msum);
+    mwvector dir = sidmRandomDirection(prng);
+    real rel = mw_distv(v1, v2);
+    real w1 = m2 * invMass * rel;
+    real w2 = m1 * invMass * rel;
+
+    mwvector n1;
+    mwvector n2;
+    SET_VECTOR(n1,
+               (m1 * X(v1) + m2 * X(v2)) * invMass + w1 * X(dir),
+               (m1 * Y(v1) + m2 * Y(v2)) * invMass + w1 * Y(dir),
+               (m1 * Z(v1) + m2 * Z(v2)) * invMass + w1 * Z(dir));
+    SET_VECTOR(n2,
+               (m1 * X(v1) + m2 * X(v2)) * invMass - w2 * X(dir),
+               (m1 * Y(v1) + m2 * Y(v2)) * invMass - w2 * Y(dir),
+               (m1 * Z(v1) + m2 * Z(v2)) * invMass - w2 * Z(dir));
+    Vel(a) = n1;
+    Vel(b) = n2;
 }
 
 /* improved print functions */
-int nbPrintNearestNeighborsOptimized(const NBodyTree* t, const Body* p, int particle_id, 
-                                     FILE* fdata, FILE* fvel, FILE* fdens, FILE* fhalo, const NBodyCtx* ctx) {
-    Body* neighbors[K] = {NULL};
-    int found = nbNearestNeighborsOptimized(t, p, neighbors);
-    
-    if (found == 0) {
-        return 0;
-    }
+int nbPrintNearestNeighborsOptimized(const NBodyTree* t, Body* p, int particle_id,
+                                     FILE* fdata, FILE* fdens, FILE* fhalo, const NBodyCtx* ctx,
+                                     NeighborPQ* pq, Body** neighbors, real* channelProb,
+                                     dsfmt_t* prng, real* haloEnergy,
+                                     Body* bodytab, int nbody, mwbool* scattered, int* nScatter, int* nHalo,
+                                     real time) {
+    const int capacity = pq->capacity;
+    const real cutoff = ctx->sidmRadius;
+    int found = nbNearestNeighborsOptimized(t, p, neighbors, pq, SIDM_CUTOFF_RADIUS2(cutoff));
     
     const mwvector pos0 = Pos(p);
-    
-    /* Compute max distance in one pass */
-    real maxDistanceSq = 0.0;
-    if(found<32){
-	maxDistanceSq = 0.1;
-    }
-    for (int i = 0; i < found; i++) {
 
-        if (neighbors[i] == NULL) continue;
-        
-        mwvector npos = Pos(neighbors[i]);
-        real dx = X(npos) - X(pos0);
-        real dy = Y(npos) - Y(pos0);
-        real dz = Z(npos) - Z(pos0);
-        real dist2 = dx*dx + dy*dy + dz*dz;
-        
-        if (dist2 > maxDistanceSq) {
-            maxDistanceSq = dist2;
+    /* Sphere centered on this particle. A full neighbor list uses the
+     * farthest neighbor, which is the smallest sphere that contains this
+     * particle and those neighbors. A short list means the search stopped
+     * at the interaction radius, so the density uses that radius. */
+    real sphereRadius = 0.0;
+    if (found > 0) {
+        if (found == capacity) {
+            real maxDistanceSq = 0.0;
+            int k;
+            for (k = 0; k < found; k++) {
+                if (pq->dists[k] > maxDistanceSq)
+                    maxDistanceSq = pq->dists[k];
+            }
+            sphereRadius = mw_sqrt(maxDistanceSq);
+        } else {
+            sphereRadius = cutoff;
         }
     }
-    
-    real maxDistance = mw_sqrt(maxDistanceSq);
-    real volume = (4.0f / 3.0f) * 3.14159265358979323846f * maxDistance * maxDistanceSq;
-    //real volume = (4.0f/ 3.0f) * 3.14159265358979323846f * maxDistance * maxDistance;
-    /* Precompute mass of one neighbor (assuming all have same mass) */
-    real neighborMass = Mass(neighbors[0]);
-    real total_mass = found * neighborMass;
-    real local_density = total_mass / volume;
-    real radius = mw_sqrt(X(Pos(p))*X(Pos(p)) + Y(Pos(p))*Y(Pos(p)) + Z(Pos(p))*Z(Pos(p)));
-    //real expected_density = get_density(luaSt->comp,mw_sqrt(X(Pos(p))*X(Pos(p)) + Y(Pos(p))*Y(Pos(p)) + Z(Pos(p))*Z(Pos(p))));
-    //real difference = expected_density/local_density;
-    //mw_printf("density difference: %d\n",difference);
-    /* Compute probability */
-    real total_probability = 1.0f;
-    //mw_printf("%s\n",ctx->pot.sphere[0].type);
-    mw_printf("Potential: %s\n", showPotential(&ctx->pot));
-mw_printf("pos0: %f %f %f\n", pos0.x, pos0.y, pos0.z);
+    const real volume = PI_4_3 * cube(sphereRadius);
 
-    const real vhalo  = 74.61;
-    const real q  = 1;
-    const real a  = 12;
-    const real R2 = mw_pow(X(pos0),2.0) + mw_pow(Y(pos0),2.0);
-
-    real numer = (2.0*q*q + 1.0)*a*a + R2 + mw_pow(Z(pos0),2.0)*(2.0-1.0/q/q);
-    real denom = q*q*mw_pow(R2 + a*a + mw_pow(Z(pos0)/q,2.0),2.0);
-
-    real rho =  vhalo*vhalo*numer/2.0/3.1415926535/denom;
-
-
-    //real rho = nbExtDensity(&ctx->pot,pos0,100);
-    mw_printf("rho: %f\n",rho);
-    real v = mw_sqrt(X(p->vel)*X(p->vel) + Y(p->vel)*Y(p->vel) + Z(p->vel)*Z(p->vel));
-    //real sigma = 0.00010220187;
-    real sigma=102.27;
-    real pi = 3.1415926535;
-    real term1 = sqrt(2.0 / pi) * sigma * exp(-(v*v) / (2.0 * sigma * sigma));
-    real term2 = v * (1.0 + (sigma * sigma) / (v * v)) * erf(v / (sqrt(2.0) * sigma));
-    real v_rel = term1*term2;
-    const real cross_section = 0.00004639155;
-    const mwvector p_vel = p->vel;
-    real halo_probability = v_rel * cross_section * rho * 0.004;
-    mw_printf("halo prob: %.6f %.6f %.6f",v_rel, cross_section, rho);
-    for (int i = 0; i < found; i++) {
-        if (neighbors[i] == NULL) continue;
-        
-        const Body* nb = neighbors[i];
-        const mwvector nb_vel = nb->vel;
-        
-        real dvx = X(nb_vel) - X(p_vel);
-        real dvy = Y(nb_vel) - Y(p_vel);
-        real dvz = Z(nb_vel) - Z(p_vel);
-        
-        /* Use faster approximation for sqrt if precision allows */
-        real rel_speed = mw_sqrt(dvx*dvx + dvy*dvy + dvz*dvz);
-        real probability = cross_section * rel_speed * 0.004;
-        
-        total_probability *= (1.0f - probability);
-        
-        /* Write velocity if file is open */
-        if (fvel) {
-            real speed = mw_sqrt(mw_pow(nb_vel.x, 2) + mw_pow(nb_vel.y, 2) + mw_pow(nb_vel.z, 2));
-            fprintf(fvel, "%.6f\n", speed);
+    /* Neighbors only. A full list is 32 particles. */
+    real neighborMass = 0.0;
+    if (found > 0) {
+        int k;
+        for (k = 0; k < found; k++) {
+            if (neighbors[k] == NULL) continue;
+            neighborMass += Mass(neighbors[k]);
         }
     }
-    //total_probability *= (1.0f - halo_probability); //include probability of scattering off of MW halo 
-    total_probability = 1.0f - total_probability;
-    
-    /* Write data if files are open */
+    const real localDensity = (volume > 0.0) ? neighborMass / volume : 0.0;
+
+    if (found > 0 && fdens && volume > 0.0) {
+        real radius = mw_absv(pos0);
+        /* 222288.47 solar masses per simulation mass unit. */
+        fprintf(fdens, "%.6f %.6f\n", localDensity * 222288.47, radius);
+    }
+
+    /* Halo density comes from the analytic profile at this position. A null
+     * potential leaves it unset, so the density is 0. Each halo velocity
+     * component is Gaussian with mean 0 and dispersion σ = v_c/√2. The
+     * relative speed in the probability is the Gaussian-weighted integral of
+     * |V - v|: σ √(2/π) exp(-v²/2σ²) + (v + σ²/v) erf(v / √2 σ),
+     * and σ √(8/π) at v = 0. */
+    real rho = 0.0;
+    const mwvector p_vel = Vel(p);
+    real v = mw_absv(p_vel);
+    const real sigma = sidmHaloSigma(ctx, pos0, time);
+    const real cross_section = ctx->sidmCrossSection;
+    const real dt = ctx->timestep;
+    real halo_probability = 0.0;
+
+    if (ctx->potentialType == EXTERNAL_POTENTIAL_DEFAULT)
+        rho = nbHaloDensity(&ctx->pot, pos0);
+    if (sigma > 0.0 && rho > 0.0) {
+        real v_rel;
+        if (v > 1.0e-4 * sigma) {
+            real term1 = mw_sqrt(2.0 / M_PI) * sigma * mw_exp(-sqr(v) / (2.0 * sqr(sigma)));
+            real term2 = (v + sqr(sigma) / v) * mw_erf(v / (mw_sqrt(2.0) * sigma));
+            v_rel = term1 + term2;
+        } else {
+            v_rel = sigma * mw_sqrt(8.0 / M_PI);
+        }
+        halo_probability = v_rel * cross_section * rho * dt;
+    }
+
+    /* Every found neighbor counts in the density above. p_n = (σ/m) ρ v_n Δt
+     * uses that density. A neighbor that already scattered this step is left
+     * out of S and out of the draw, so its rate is not given to the channels
+     * that remain. S is the sum of the remaining neighbor rates plus p_halo.
+     * P = 1 - exp(-S). u <= P scatters. The remaining channels are weighted
+     * by p and scaled so they sum to that same P. */
+    real S = 0.0;
+    int i;
+    for (i = 0; i < found; i++) {
+        channelProb[i] = 0.0;
+        if (neighbors[i] == NULL) continue;
+
+        Body* nb = neighbors[i];
+        const mwvector nb_vel = Vel(nb);
+        real rel_speed = mw_distv(nb_vel, p_vel);
+        real p_n = 0.0;
+        if (localDensity > 0.0)
+            p_n = cross_section * localDensity * rel_speed * dt;
+        if (!(p_n > 0.0))
+            p_n = 0.0;
+        channelProb[i] = p_n;
+        if (!(p_n > 0.0))
+            continue;
+        int nbIndex = (int) (nb - bodytab);
+        if (nbIndex >= 0 && nbIndex < nbody && scattered[nbIndex])
+            continue;
+        S += p_n;
+    }
+    S += halo_probability;
+
+    real P = 1.0 - mw_exp(-S);
+
+    real pSumEligible = 0.0;
+    for (i = 0; i < found; i++) {
+        Body* nb;
+        int nbIndex;
+        if (neighbors[i] == NULL || !(channelProb[i] > 0.0)) continue;
+        nb = neighbors[i];
+        nbIndex = (int) (nb - bodytab);
+        if (nbIndex >= 0 && nbIndex < nbody && scattered[nbIndex])
+            continue;
+        pSumEligible += channelProb[i];
+    }
+    if (halo_probability > 0.0)
+        pSumEligible += halo_probability;
+
     if (fdata) {
-        fprintf(fdata, "%.6f\n", total_probability);
+        real scatterP = (pSumEligible > 0.0) ? P : 0.0;
+        fprintf(fdata, "%.6f\n", scatterP);
     }
-    
-    if (fdens) {
-        fprintf(fdens, "%.6f %.6f\n", local_density * 222288.47f, radius);
-    } 
     if (fhalo) {
-	fprintf(fhalo,"%.6f\n", halo_probability);
+        fprintf(fhalo, "%.6f\n", halo_probability);
     }
-    /* Random scattering decision */
-    /* Commented out as per original, but kept structure */
-    /*
-    double r = (double)rand() / RAND_MAX;
-    return (r < total_probability) ? 1 : 0;
-    */
-    return 0; /* Or return scattering result if needed */
+
+    int channel = -1;
+    if (P > 0.0 && pSumEligible > 0.0) {
+        real u = (real) mwXrandom(prng, 0.0, 1.0);
+        if (u <= P) {
+            real cumulative = 0.0;
+            int lastChannel = -1;
+            for (i = 0; i < found; i++) {
+                Body* nb;
+                int nbIndex;
+                if (neighbors[i] == NULL || !(channelProb[i] > 0.0)) continue;
+                nb = neighbors[i];
+                nbIndex = (int) (nb - bodytab);
+                if (nbIndex >= 0 && nbIndex < nbody && scattered[nbIndex])
+                    continue;
+                cumulative += channelProb[i] / pSumEligible * P;
+                lastChannel = i;
+                if (cumulative > u) {
+                    channel = i;
+                    break;
+                }
+            }
+            if (channel < 0 && halo_probability > 0.0) {
+                cumulative += halo_probability / pSumEligible * P;
+                lastChannel = -2;
+                if (cumulative > u)
+                    channel = -2;
+            }
+            /* u == P lands on the last eligible channel. */
+            if (channel < 0)
+                channel = lastChannel;
+        }
+    }
+
+    if (channel >= 0) {
+        Body* partner = neighbors[channel];
+        int selfIndex = (int) (p - bodytab);
+        int partnerIndex = (int) (partner - bodytab);
+        sidmNeighborScatter(p, partner, prng);
+        if (selfIndex >= 0 && selfIndex < nbody)
+            scattered[selfIndex] = TRUE;
+        if (partnerIndex >= 0 && partnerIndex < nbody)
+            scattered[partnerIndex] = TRUE;
+        *nScatter += 1;
+        return 1;
+    }
+    if (channel == -2) {
+        int selfIndex = (int) (p - bodytab);
+        *haloEnergy += sidmHaloScatter(p, prng, sigma);
+        if (selfIndex >= 0 && selfIndex < nbody)
+            scattered[selfIndex] = TRUE;
+        *nHalo += 1;
+        return 2;
+    }
+    return 0;
 }
 
 static inline int nbSubIndex(Body* p, NBodyCell* q)
@@ -616,6 +776,7 @@ static void nbLoadBody(NBodyState* st, NBodyTree* t, Body* p)
         {
             if (!t->structureError)
             {
+                mw_printf("qsize (= %.15f) <= epsilon at level %u (initial root = %.15f)\n", qsize, lev, t->rsize);
                 t->structureError = TRUE;
             }
             return;
@@ -768,10 +929,10 @@ static void hackCofM(const NBodyCtx* ctx, NBodyTree* tree, NBodyCell* p, real ps
     Pos(p) = cmpos;             /* and center-of-mass pos */
 }
 
-/* nbMakeTree: initialize tree structure for hierarchical force calculation
- * from body array btab, which contains ctx.nbody bodies.
+/* Load bodies into a new tree. Cell positions are still geometric centers.
+ * hackCofM() replaces those centers, so the neighbor search must run first.
  */
-NBodyStatus nbMakeTree(const NBodyCtx* ctx, NBodyState* st)
+static NBodyStatus nbLoadTree(NBodyState* st)
 {
     Body* p;
     const Body* endp = st->bodytab + st->nbody;
@@ -786,24 +947,112 @@ NBodyStatus nbMakeTree(const NBodyCtx* ctx, NBodyState* st)
             nbLoadBody(st, t, p);              /* and insert into tree */
     }
 
-    /* Check if tree structure error occured */
     if (st->tree.structureError)
         return NBODY_TREE_STRUCTURE_ERROR;
-    
-    int scatters = 0;
-    FILE *fdata = fopen("data.txt", "a");
-    FILE *fvel = fopen("velocity.txt","a");
-    FILE *fdens = fopen("density.txt","a");
-    FILE *fhalo = fopen("halo_prob.txt","a");
-    for (int i = 0; i < st->nbody; i++) {
-        //if (Mass(&st->bodytab[i]) != 0.0)
-	    scatters = scatters + nbPrintNearestNeighborsOptimized(&st->tree, &st->bodytab[i], i, fdata, fvel, fdens,fhalo,ctx);
+
+    return NBODY_SUCCESS;
+}
+
+/* Neighbor search at the start of a step, before velocity Verlet.
+ * The tree left by the previous force evaluation has center-of-mass
+ * positions, so this builds a geometric tree and does not keep it.
+ */
+NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
+{
+    NBodyStatus rc;
+    int i;
+
+    if (!ctx->useSIDM)
+        return NBODY_SUCCESS;
+
+    rc = nbLoadTree(st);
+    if (nbStatusIsFatal(rc))
+        return rc;
+
+    /* The search uses child pointers and geometric centers. These links exist
+     * so the next nbNewTree can return every cell to the free list. */
+    threadTree((NBodyNode*) st->tree.root, NULL);
+
+    {
+        NeighborPQ pq;
+        Body** neighbors;
+        real* channelProb;
+        mwbool* scattered;
+        real haloEnergy = 0.0;
+        int nScatter = 0;
+        int nHalo = 0;
+        int capacity = (int) ctx->sidmNeighbors;
+
+        /* Kept on the state so the body output can record this step. */
+        if (st->sidmScattered == NULL) {
+            st->sidmScattered = (mwbool*) mwCallocA((size_t) st->nbody, sizeof(mwbool));
+            if (st->sidmScattered == NULL)
+                return NBODY_ERROR;
+        } else {
+            int k;
+            for (k = 0; k < st->nbody; k++)
+                st->sidmScattered[k] = FALSE;
+        }
+        scattered = st->sidmScattered;
+
+        pq.capacity = capacity;
+        pq.neighbors = (Body**) mwCallocA((size_t) capacity, sizeof(Body*));
+        pq.dists = (real*) mwMallocA((size_t) capacity * sizeof(real));
+        neighbors = (Body**) mwCallocA((size_t) capacity, sizeof(Body*));
+        channelProb = (real*) mwMallocA((size_t) capacity * sizeof(real));
+        if (pq.neighbors == NULL || pq.dists == NULL || neighbors == NULL || channelProb == NULL)
+        {
+            mwFreeA(pq.neighbors);
+            mwFreeA(pq.dists);
+            mwFreeA(neighbors);
+            mwFreeA(channelProb);
+            return NBODY_ERROR;
+        }
+
+        /* Same time the external force uses, so a bar would be at this step. */
+        real barTime = st->step * ctx->timestep - st->previousForwardTime;
+        FILE *fdata = fopen("data.txt", "a");
+        FILE *fdens = fopen("density.txt", "a");
+        FILE *fhalo = fopen("halo_prob.txt", "a");
+        for (i = 0; i < st->nbody; i++) {
+            /* Dark matter is type -1. Baryons and empty slots do not scatter. */
+            if (scattered[i] || st->bodytab[i].bodynode.type > -1)
+                continue;
+            nbPrintNearestNeighborsOptimized(&st->tree, &st->bodytab[i], i, fdata, fdens, fhalo, ctx, &pq, neighbors, channelProb, &st->sidmPrng, &haloEnergy, st->bodytab, st->nbody, scattered, &nScatter, &nHalo, barTime);
+        }
+
+        fclose(fdata);
+        fclose(fdens);
+        fclose(fhalo);
+
+        /* Per timestep: halo-scatter count, energy absorbed, neighbor-scatter count. */
+        {
+            FILE* fscatter = fopen("scattering_data.txt", "a");
+            if (fscatter) {
+                fprintf(fscatter, "%d %.9g %d\n", nHalo, haloEnergy, nScatter);
+                fclose(fscatter);
+            }
+        }
+        mwFreeA(pq.neighbors);
+        mwFreeA(pq.dists);
+        mwFreeA(neighbors);
+        mwFreeA(channelProb);
     }
-    
-    fclose(fvel);
-    fclose(fdata);
-    fclose(fdens);
-    fclose(fhalo);
+    return NBODY_SUCCESS;
+}
+
+/* nbMakeTree: initialize tree structure for hierarchical force calculation
+ * from body array btab, which contains ctx.nbody bodies.
+ */
+NBodyStatus nbMakeTree(const NBodyCtx* ctx, NBodyState* st)
+{
+    NBodyStatus rc;
+    NBodyTree* t = &st->tree;
+
+    rc = nbLoadTree(st);
+    if (nbStatusIsFatal(rc))
+        return rc;
+
     hackCofM(ctx, &st->tree, t->root, t->rsize);   /* find c-of-m coordinates */
 
     /* Check if tree structure error occured */
@@ -843,3 +1092,5 @@ void registerFindRCrit(lua_State* luaSt)
     lua_register(luaSt, "findRCrit", luaFindRCrit);
 }
 #endif
+
+/* SIDM must be real because I'm really dense and my brain scatter probability is high. */

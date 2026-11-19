@@ -112,6 +112,8 @@ int destroyNBodyState(NBodyState* st)
     freeFreeCells(st->freeCell);
     //mw_printf("After Free Cells\n");
     mwFreeA(st->bodytab);
+    mwFreeA(st->sidmScattered);
+    st->sidmScattered = NULL;
     //mw_printf("After Free bodytab\n");
     mwFreeA(st->bestLikelihoodBodyTab);
     //mw_printf("After Free bestLikeTabl\n");
@@ -576,6 +578,11 @@ void cloneNBodyState(NBodyState* st, const NBodyState* oldSt)
 
     st->LMCpos = oldSt->LMCpos;
     st->LMCvel = oldSt->LMCvel;
+    st->sidmPrng = oldSt->sidmPrng;
+    /* The flag array is rebuilt on the next SIDM step. The checkpoint copy of
+     * the pointer belongs to the process that wrote it. */
+    mwFreeA(st->sidmScattered);
+    st->sidmScattered = NULL;
 
     if (st->ci)
     {
@@ -620,6 +627,12 @@ void clonePartialNBodyState(NBodyState* st, const NBodyState* oldSt)
 
     st->treeIncest = oldSt->treeIncest;
     st->tree.structureError = oldSt->tree.structureError;
+
+    /* The checkpoint copy of this pointer belongs to the process that wrote it.
+     * sidmPrng is restored by the caller when the saved state is large enough
+     * to contain it. */
+    mwFreeA(st->sidmScattered);
+    st->sidmScattered = NULL;
 
     assert(nbody > 0);
     assert(st->bodytab == NULL && st->acctab == NULL);
@@ -812,6 +825,10 @@ int equalNBodyCtx(const NBodyCtx* ctx1, const NBodyCtx* ctx2)
 	    && feqWithNan(ctx1->LMCscale2, ctx2->LMCscale2)
         && feqWithNan(ctx1->LMCDynaFric, ctx2->LMCDynaFric)
         && feqWithNan(ctx1->coulomb_log, ctx2->coulomb_log)
-        && feqWithNan(ctx1->calibrationRuns, ctx2->calibrationRuns);
+        && feqWithNan(ctx1->calibrationRuns, ctx2->calibrationRuns)
+        && feqWithNan(ctx1->useSIDM, ctx2->useSIDM)
+        && feqWithNan(ctx1->sidmNeighbors, ctx2->sidmNeighbors)
+        && feqWithNan(ctx1->sidmRadius, ctx2->sidmRadius)
+        && feqWithNan(ctx1->sidmCrossSection, ctx2->sidmCrossSection);
 }
 

@@ -27,6 +27,7 @@
 #include "nbody_checkpoint.h"
 #include "nbody_mass.h"
 #include "nbody_grav.h"
+#include "nbody_tree.h"
 #include "nbody_histogram.h"
 #include "nbody_likelihood.h"
 #include "nbody_devoptions.h"
@@ -356,6 +357,11 @@ NBodyStatus nbStepSystemPlain(const NBodyCtx* ctx, NBodyState* st, const mwvecto
     
     real barTime = st->step * dt - st->previousForwardTime;
 
+    /* Positions and velocities are both at time t. Scatter before either is advanced. */
+    rc = nbSidmNeighbors(ctx, st);
+    if (nbStatusIsFatal(rc))
+        return rc;
+
     advancePosVel(st, st->nbody, dt, acc_i);   /* acc_i and acc_i1 are accelerations due to the shifting Milky Way */
     if(ctx->LMC){
 	acc_LMC = mw_addv(nbExtAcceleration(&ctx->pot, st->LMCpos, barTime), dynamicalFriction_LMC(&ctx->pot, st->LMCpos, st->LMCvel, ctx->LMCmass, ctx->LMCDynaFric, barTime, ctx->coulomb_log));
@@ -389,6 +395,11 @@ NBodyStatus nbRunSystemPlain(const NBodyCtx* ctx, NBodyState* st, const NBodyFla
     NBodyLikelihoodMethod method;
     HistogramParams hp;
     nbGetLikelihoodInfo(nbf, &hp, &method);
+
+    /* Fresh run: start dSFMT from the workunit seed. A resumed run keeps
+     * the generator position already stored in the state. */
+    if (st->step == 0)
+        dsfmt_init_gen_rand(&st->sidmPrng, nbf->seed);
    
     if (ctx->LMC){
         //These values are set in nbody_orbit_integrator.c. In the event of a checkpoint, these values are already stored, so running this code would reset them to NULL pointers.

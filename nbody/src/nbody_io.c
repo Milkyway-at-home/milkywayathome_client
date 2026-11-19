@@ -88,23 +88,24 @@ static void nbPrintBodyOutputHeader(FILE* f, const NBodyCtx* ctx, mwbool LBavail
             );
         if (LBavailable)
         {
-            fprintf(f," %22s %22s\n", "Lambda", "Beta");
+            fprintf(f," %22s %22s %22s\n", "Lambda", "Beta", "scattered");
         }
         else
         {
-            fprintf(f,"\n");
+            fprintf(f," %22s\n", "scattered");
         }
     }
     else
     {
-        fprintf(f, "# ignore \t id %22s %22s %22s %22s %22s %22s %22s\n",
+        fprintf(f, "# ignore \t id %22s %22s %22s %22s %22s %22s %22s %22s\n",
                 "x",
                 "y",
                 "z",
                 "v_x",
                 "v_y",
                 "v_z",
-                "mass"
+                "mass",
+                "scattered"
             );
     }
 }
@@ -152,6 +153,14 @@ int nbOutputBodies(FILE* f, const NBodyCtx* ctx, const NBodyState* st, const NBo
 
     for (p = outputTab; p < endp; p++)
     {
+        int scatteredNow = 0;
+        int bodyIndex = (int) (p - outputTab);
+        /* The flag array matches bodytab from the step that produced this state.
+         * A saved best-likelihood copy is an earlier set of positions. */
+        if (outputTab == st->bodytab && st->sidmScattered
+            && bodyIndex >= 0 && bodyIndex < st->nbody && st->sidmScattered[bodyIndex])
+            scatteredNow = 1;
+
         fprintf(f, "%8d, %8d,", ignoreBody(p), idBody(p));  /* Print if model it belongs to is ignored */
         
         if (!ctx->SimpleOutput)
@@ -171,19 +180,19 @@ int nbOutputBodies(FILE* f, const NBodyCtx* ctx, const NBodyState* st, const NBo
                 lambdaBetaR = nbXYZToLambdaBeta(&histTrig, Pos(p), ctx->sunGCDist);
                 lambda_val = L(lambdaBetaR);
                 beta_val = B(lambdaBetaR);
-                fprintf(f,", %22.15f, %22.15f\n", lambda_val, beta_val);
+                fprintf(f,", %22.15f, %22.15f, %8d\n", lambda_val, beta_val, scatteredNow);
             }
             else
             {
-                fprintf(f,"\n");
+                fprintf(f,", %8d\n", scatteredNow);
             }
         }
         else
         {
             fprintf(f,
-                    " %22.15f, %22.15f, %22.15f, %22.15f, %22.15f, %22.15f, %22.15f\n",
+                    " %22.15f, %22.15f, %22.15f, %22.15f, %22.15f, %22.15f, %22.15f, %8d\n",
                     X(Pos(p)), Y(Pos(p)), Z(Pos(p)),
-                    X(Vel(p)), Y(Vel(p)), Z(Vel(p)), Mass(p));
+                    X(Vel(p)), Y(Vel(p)), Z(Vel(p)), Mass(p), scatteredNow);
         }
     }
 

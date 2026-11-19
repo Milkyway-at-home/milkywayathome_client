@@ -74,8 +74,6 @@ if(APPLE)
   else()
     if(SYSTEM_IS_32)
       set(CMAKE_OSX_DEPLOYMENT_TARGET 10.4 CACHE STRING "" FORCE)
-    else()
-      set(CMAKE_OSX_DEPLOYMENT_TARGET 10.5 CACHE STRING "" FORCE)
     endif()
 
     #set(CMAKE_OSX_SYSROOT "/Developer/SDKs/MacOSX10.4u.sdk" CACHE PATH "" FORCE)
@@ -110,9 +108,10 @@ if(APPLE)
       elseif(HAVE_10_8_SDK)
         set(CMAKE_OSX_DEPLOYMENT_TARGET 10.8 CACHE STRING "" FORCE)
         set(CMAKE_OSX_SYSROOT "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX10.8.sdk" CACHE PATH "" FORCE)
-      else()
-        message(FATAL "No OS X SDKs found")
       endif()
+      # No legacy SDK: keep CMake's host SDK and deployment target.
+      # Forcing 10.5 pulls in -mmacosx-version-min=10.5, which arm64 and
+      # the current macOS libc++ cannot be built with.
     endif()
     find_library(COREFOUNDATION_LIBRARY CoreFoundation)
     list(APPEND OS_SPECIFIC_LIBS ${COREFOUNDATION_LIBRARY})

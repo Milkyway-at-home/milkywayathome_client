@@ -423,6 +423,8 @@ static int nbThawState(NBodyCtx* ctx, NBodyState* st, CheckpointHandle* cp)
     	abort();
     } else {
     	clonePartialNBodyState(st, extractedSt);
+        if (sizeOfData >= sizeof(*extractedSt))
+            st->sidmPrng = extractedSt->sidmPrng;
     }
     
     /* Read the bodies */
@@ -538,6 +540,11 @@ static int nbStandardCheckpointRead(NBodyCtx* ctx, NBodyState* st, const char* f
 
     NBodyState* extractedSt = mwMallocA(sizeOfData);
     fread(extractedSt, sizeOfData, 1, f);
+    if (sizeOfData >= sizeof(*extractedSt))
+        st->sidmPrng = extractedSt->sidmPrng;
+    /* The checkpoint copy of this pointer belongs to the process that wrote it. */
+    mwFreeA(st->sidmScattered);
+    st->sidmScattered = NULL;
     mwFreeA(extractedSt); 
 
     supposedCheckpointSize = sizeof(NBodyCheckpointHeader) + 2*bodySize + likelihoodSize + traceSize + ShiftLMCSize + (ShiftLMCSize ? LMCPosVelSize : 0) + sizeOfData + sizeof(size_t) + sizeof(tail);

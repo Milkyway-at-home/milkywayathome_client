@@ -229,7 +229,7 @@ ParticleCollection* read_particle_file(const char *filename) {
         // Determine format based on column count and simple_output flag
         int is_full_format = !simple_output && total_cols >= 17;
         int is_partial_format = !simple_output && total_cols >= 15 && total_cols < 17;
-        int is_simple_format = simple_output && total_cols == 9;
+        int is_simple_format = simple_output && (total_cols == 9 || total_cols == 10);
 
         // Reset for actual parsing
         while (*line) {

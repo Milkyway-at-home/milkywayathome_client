@@ -317,6 +317,59 @@ static inline real KVHalo(const Halo* h, real r) /*What is this one?*/
     return (1/(4*pi)) * (M/(r*mw_pow(r+a, 2))) - ((2*M)/(mw_pow(r+a, 3)));
 }
 
+/* Density of the halo component only. The halo is the one created from Lua. */
+real nbHaloDensity(const Potential* pot, mwvector pos)
+{
+    const real limit = mw_pow(2.0, -8.0);
+    real r = (mw_absv(pos) <= limit) * limit + (mw_absv(pos) > limit) * mw_absv(pos);
+    real density = 0.0;
+
+    switch (pot->halo.type)
+    {
+        case LogarithmicHalo:
+            density = logarithmicHaloDensity(&(pot->halo), pos);
+            break;
+        case NFWHalo:
+            density = NFWHaloDensity(&(pot->halo), r);
+            break;
+        case TriaxialHalo:
+            density = triaxialHaloDensity(&(pot->halo), pos);
+            break;
+        case CausticHalo:
+            density = 0.0; /*FIXME: Add density profile for caustic halo when we actually plan on making this work*/
+            break;
+        case AllenSantillanHalo:
+            density = allenSantillanHaloDensity(&(pot->halo), r);
+            break;
+        case WilkinsonEvansHalo:
+            density = wilkinsonEvansHaloDensity(&(pot->halo), r);
+            break;
+        case NFWMassHalo:
+            density = NFWMHaloDensity(&(pot->halo), r);
+            break;
+        case PlummerHalo:
+            density = plummerHaloDensity(&(pot->halo), r);
+            break;
+        case HernquistHalo:
+            density = hernquistHaloDensity(&(pot->halo), r);
+            break;
+        case NinkovicHalo:
+            density = ninkovicHaloDensity(&(pot->halo), r);
+            break;
+        case SphericalNFWerkalHalo:
+            density = SphericalNFWerkalHaloDensity(&(pot->halo), r);
+            break;
+        case NoHalo:
+            density = 0.0;
+            break;
+        case InvalidHalo:
+        default:
+            mw_fail("Invalid halo type in density\n");
+    }
+
+    return density;
+}
+
 real nbExtDensity(const Potential* pot, mwvector pos, real time)
 {
     real density = 0.0;
@@ -392,48 +445,7 @@ real nbExtDensity(const Potential* pot, mwvector pos, real time)
             mw_fail("Invalid secondary disk type in density\n");
     }
 
-    switch (pot->halo.type)
-    {
-        case LogarithmicHalo:
-            density += logarithmicHaloDensity(&(pot->halo), pos);
-            break;
-        case NFWHalo:
-            density += NFWHaloDensity(&(pot->halo), r);
-            break;
-        case TriaxialHalo:
-            density += triaxialHaloDensity(&(pot->halo), pos);
-            break;
-        case CausticHalo:
-            density += 0.0; /*FIXME: Add density profile for caustic halo when we actually plan on making this work*/
-            break;
-        case AllenSantillanHalo:
-            density += allenSantillanHaloDensity(&(pot->halo), r);
-            break;
-        case WilkinsonEvansHalo:
-            density += wilkinsonEvansHaloDensity(&(pot->halo), r);
-	        break;
-        case NFWMassHalo:
-            density += NFWMHaloDensity(&(pot->halo), r);
-            break;
-        case PlummerHalo:
-            density += plummerHaloDensity(&(pot->halo), r);
-            break;
-        case HernquistHalo:
-            density += hernquistHaloDensity(&(pot->halo), r);
-            break;
-        case NinkovicHalo:
-            density += ninkovicHaloDensity(&(pot->halo), r);
-            break;
-        case SphericalNFWerkalHalo:
-	        density += SphericalNFWerkalHaloDensity(&(pot->halo), r);
-	        break;
-        case NoHalo:
-            density += 0.0;
-            break;
-        case InvalidHalo:
-        default:
-            mw_fail("Invalid halo type in density\n");
-    }
+    density += nbHaloDensity(pot, pos);
 
     if (density < 0.0)
     {

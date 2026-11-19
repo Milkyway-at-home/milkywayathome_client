@@ -58,7 +58,7 @@ totalLightBodies      = 0       -- -- NUMBER OF LIGHT MATTER BODIES             
 nbodyLikelihoodMethod = "EMD"       -- -- HIST COMPARE METHOD                                                  -- --
 nbodyMinVersion       = "1.96"      -- -- MINIMUM APP VERSION                                                  -- --
 
-run_null_potential    = false       -- -- NULL POTENTIAL SWITCH                                                -- --
+run_null_potential    = true       -- -- NULL POTENTIAL SWITCH                                                -- --
 use_tree_code         = true        -- -- USE TREE CODE NOT EXACT                                              -- --
 print_reverse_orbit   = false       -- -- PRINT REVERSE ORBIT SWITCH (WORKS FOR LMC_body = false)              -- --
 print_out_parameters  = false       -- -- PRINT OUT ALL PARAMETERS                                             -- --
@@ -78,6 +78,11 @@ SunVely               = 229.2     -- -- Sun's y-velocity (kpc/Gyr)              
 SunVelz               = 6.9       -- -- Sun's z-velocity (kpc/Gyr)                                             -- --
 
 UseOldSofteningLength = 0         -- -- Uses old softening length formula from v1.76 and eariler               -- --
+
+UseSIDM = true                    -- -- Include dark matter self-scattering                                    -- --
+SIDM_neighbors = 32                -- -- Number of neighbors to use for SIDM self-scattering                   -- --
+SIDM_interaction_radius = 0.1      -- -- Interaction radius for SIDM self-scattering (kpc)                     -- --
+SIDM_cross_section = 1.0            -- -- Cross section for SIDM self-scattering (cm^2/g)                      -- --
 -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
 
 arg = { ... } -- -- TAKING USER INPUT
@@ -178,7 +183,7 @@ end
 --component 1 and 2 for 2 component model. comp 1 should always be updated even for 1 component, as it is used to 
 --calculate dwarf-based softening length
 comp1 = Dwarf.plummer{mass = mass_l, scaleLength = rscale_l} -- Dwarf Options: plummer, nfw, general_hernquist, cored, king, einasto
-comp2 = Dwarf.plummer{mass = mass_d, scaleLength = rscale_d} -- Dwarf Options: plummer, nfw, general_hernquist, cored, king, einasto
+comp2 = Dwarf.nfw{mass = mass_d, scaleLength = rscale_d, rcut = 10.0} -- Dwarf Options: plummer, nfw, general_hernquist, cored, king, einasto
 
 
 
@@ -239,7 +244,7 @@ numCalibrationRuns = 0
 -- -- -- -- -- -- These options only work if you compile nbody with  -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
 -- -- -- -- -- -- the -DNBODY_DEV_OPTIONS set to on -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- - -- -- -- -- -- -- --  
 
-useMultiOutputs       = false       -- -- WRITE MULTIPLE OUTPUTS                                                           -- --
+useMultiOutputs       = true       -- -- WRITE MULTIPLE OUTPUTS                                                           -- --
 freqOfOutputs         = 100         -- -- FREQUENCY OF WRITING OUTPUTS                                                     -- --
 
 timestep_control      = false       -- -- control number of steps                                                          -- --
@@ -248,7 +253,7 @@ Ntime_steps           = 3000        -- -- number of timesteps to run            
 use_max_soft_par      = false       -- -- limit the softening parameter value to a max value                               -- --
 max_soft_par          = 0.8         -- -- kpc, if switch above is turned on, use this as the max softening parameter       -- --
 
-generateInitialOutput = false       -- -- save initial dwarf galaxy state to initial.out before evolution                  -- --
+generateInitialOutput = true       -- -- save initial dwarf galaxy state to initial.out before evolution                  -- --
 -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
 
 -- -- -- -- -- -- -- -- --  Manual Sampling Bounds -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
@@ -366,7 +371,11 @@ function makeContext()
       LMCDynaFric   = LMC_DynamicalFriction,
       coulomb_log   = CoulombLogarithm,
       calibrationRuns = numCalibrationRuns,
-      samplingBounds = {bound1, bound2}
+      samplingBounds = {bound1, bound2},
+      useSIDM          = UseSIDM,
+      sidmNeighbors    = SIDM_neighbors,
+      sidmRadius       = SIDM_interaction_radius,
+      sidmCrossSection = SIDM_cross_section
    }
 end
 
@@ -377,7 +386,7 @@ function makeBodies(ctx, potential)
   local finalPosition, finalVelocity, LMCfinalPosition, LMCfinalVelocity
     if TooManyTimesteps == 1 then
         -- Setting bodies to 1 ensures worst case likelihood
-        totalBodies = 1
+        totalBodies = 2
         totalLightBodies = 1
     end
 

@@ -28,6 +28,7 @@ extern "C" {
 #endif
 
 NBodyStatus nbMakeTree(const NBodyCtx*, NBodyState*);    /* construct tree structure */
+NBodyStatus nbSidmNeighbors(const NBodyCtx*, NBodyState*); /* neighbor search on the pre-step positions */
 
 #if 0
 void registerFindRCrit(lua_State* luaSt);

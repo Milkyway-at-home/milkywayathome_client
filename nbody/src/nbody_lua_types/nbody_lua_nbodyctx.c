@@ -145,6 +145,10 @@ static int createNBodyCtx(lua_State* luaSt)
             { "coulomb_log",     LUA_TNUMBER, NULL,      FALSE, &ctx.coulomb_log,       1 },
             { "calibrationRuns", LUA_TNUMBER, UINT_TYPE, FALSE, &ctx.calibrationRuns,   1 },
             { "samplingBounds",  LUA_TTABLE,  REAL_TYPE, FALSE, &ctx.samplingBounds,    2 },
+            { "useSIDM",         LUA_TBOOLEAN,NULL,      FALSE, &ctx.useSIDM,           1 },
+            { "sidmNeighbors",   LUA_TNUMBER, UINT_TYPE, FALSE, &ctx.sidmNeighbors,     1 },
+            { "sidmRadius",      LUA_TNUMBER, NULL,      FALSE, &ctx.sidmRadius,        1 },
+            { "sidmCrossSection",LUA_TNUMBER, NULL,      FALSE, &ctx.sidmCrossSection,  1 },
             END_MW_NAMED_ARG
         };
 
@@ -161,6 +165,20 @@ static int createNBodyCtx(lua_State* luaSt)
     if (criterionName) /* Not required */
     {
         ctx.criterion = readCriterion(luaSt, criterionName);
+    }
+
+    /* Lua supplies the cross section in cm^2/g. The search uses kpc^2 per structure mass. */
+    if (ctx.useSIDM)
+    {
+        if (ctx.sidmNeighbors < 1)
+        {
+            return luaL_error(luaSt, "sidmNeighbors must be at least 1");
+        }
+        if (!(ctx.sidmRadius > 0.0))
+        {
+            return luaL_error(luaSt, "sidmRadius must be positive");
+        }
+        ctx.sidmCrossSection *= NBODY_CM2_PER_G_TO_KPC2_PER_SMU;
     }
 
     if ((ctx.criterion != Exact) && (ctx.theta < 0.0))
@@ -314,6 +332,10 @@ static const Xet_reg_pre gettersNBodyCtx[] =
     { "LMCDynaFric",     getBool,       offsetof(NBodyCtx, LMCDynaFric)    },
     { "coulomb_log",     getNumber,     offsetof(NBodyCtx, coulomb_log)    },
     { "calibrationRuns", getNumber,     offsetof(NBodyCtx, calibrationRuns)},
+    { "useSIDM",         getBool,       offsetof(NBodyCtx, useSIDM)        },
+    { "sidmNeighbors",   getNumber,     offsetof(NBodyCtx, sidmNeighbors)  },
+    { "sidmRadius",      getNumber,     offsetof(NBodyCtx, sidmRadius)     },
+    { "sidmCrossSection",getNumber,     offsetof(NBodyCtx, sidmCrossSection)},
     { NULL, NULL, 0 }
 };
 
@@ -367,6 +389,10 @@ static const Xet_reg_pre settersNBodyCtx[] =
     { "LMCDynaFric",     setBool,       offsetof(NBodyCtx, LMCDynaFric)    },
     { "coulomb_log",     setNumber,     offsetof(NBodyCtx, coulomb_log)    },
     { "calibrationRuns", setNumber,     offsetof(NBodyCtx, calibrationRuns)},
+    { "useSIDM",         setBool,       offsetof(NBodyCtx, useSIDM)        },
+    { "sidmNeighbors",   setNumber,     offsetof(NBodyCtx, sidmNeighbors)  },
+    { "sidmRadius",      setNumber,     offsetof(NBodyCtx, sidmRadius)     },
+    { "sidmCrossSection",setNumber,     offsetof(NBodyCtx, sidmCrossSection)},
     { NULL, NULL, 0 }
 };
 

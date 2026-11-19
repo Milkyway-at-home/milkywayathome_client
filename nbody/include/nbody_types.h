@@ -435,6 +435,13 @@ typedef struct MW_ALIGN_TYPE
     void* nbb;
   #endif /* NBODY_OPENCL */
     NBodyWorkSizes* workSizes;
+
+    /* dSFMT state for the SIDM Monte Carlo. Same generator as r_mag and vel_mag. */
+    dsfmt_t sidmPrng;
+
+    /* One entry per body. True if that body scattered on the most recent step.
+     * Owned by the state. Not part of a checkpoint. */
+    mwbool* sidmScattered;
 } NBodyState;
 
 #define NBODYSTATE_TYPE "NBodyState"
@@ -447,7 +454,7 @@ typedef struct MW_ALIGN_TYPE
                            0,                                                               \
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, FALSE, FALSE, FALSE,      \
                            FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE,   \
-                           FALSE, FALSE, FALSE, 0, NULL, NULL, NULL, NULL}
+                           FALSE, FALSE, FALSE, 0, NULL, NULL, NULL, NULL, {0}, NULL}
 
 
 /* The context tracks settings of the simulation.  It should be set
@@ -529,6 +536,11 @@ typedef struct MW_ALIGN_TYPE
     time_t checkpointT;        /* Period to checkpoint when not using BOINC */
     unsigned int nStep;
 
+    mwbool useSIDM;                 /* scatter dark matter with itself */
+    unsigned int sidmNeighbors;     /* neighbors used for the scatter probability */
+    real sidmRadius;                /* interaction radius, kpc */
+    real sidmCrossSection;          /* cross section, kpc^2 per structure mass */
+
     Potential pot;
 
 
@@ -548,7 +560,11 @@ typedef struct MW_ALIGN_TYPE
                          0,                                                                                   \
                          {0.0, 0.0},                                                                          \
                          0, 0, 0,                                                                             \
+                         FALSE, 0, 0.0, 0.0,                                                                  \
                          EMPTY_POTENTIAL}
+
+/* 1 cm^2/g -> kpc^2 per structure mass. 1 cm^2/g becomes 4.639155e-5. */
+#define NBODY_CM2_PER_G_TO_KPC2_PER_SMU 0.00004639155
 
 /* Negative codes can be nonfatal but useful return statuses.
    Positive can be different hard failures.

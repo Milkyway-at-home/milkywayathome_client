@@ -25,6 +25,7 @@
 extern "C" {
 #endif
 
+real nbHaloDensity(const Potential* pot, mwvector pos);
 real nbExtDensity(const Potential* pot, mwvector pos, real time);
 
 #ifdef __cplusplus
