@@ -465,7 +465,7 @@ static void sidmNeighborScatter(Body* a, Body* b, dsfmt_t* prng)
 static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
                                const NBodySidmJeansGrid* jeans,
                                NeighborPQ* pq, Body** neighbors, real* channelProb,
-                               dsfmt_t* prng, Body* bodytab, int nbody, mwbool* scattered,
+                               dsfmt_t* prng, Body* bodytab, int nbody, int* scattered,
                                real time, real* probOut, int* foundOut, real* haloDeltaE) {
     const int capacity = pq->capacity;
     const real cutoff = ctx->sidmRadius;
@@ -598,9 +598,9 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
         int partnerIndex = (int) (partner - bodytab);
         sidmNeighborScatter(p, partner, prng);
         if (selfIndex >= 0 && selfIndex < nbody)
-            scattered[selfIndex] = TRUE;
+            scattered[selfIndex] = 1;
         if (partnerIndex >= 0 && partnerIndex < nbody)
-            scattered[partnerIndex] = TRUE;
+            scattered[partnerIndex] = 1;
         return 1;
     }
     if (channel == -2) {
@@ -608,7 +608,7 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
         int selfIndex = (int) (p - bodytab);
         *haloDeltaE = nbSidmHaloKick(p, prng, haloVel);
         if (selfIndex >= 0 && selfIndex < nbody)
-            scattered[selfIndex] = TRUE;
+            scattered[selfIndex] = 2;
         return 2;
     }
     return 0;
@@ -1058,20 +1058,29 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
         Body** neighbors;
         real* channelProb;
         int* order;
-        mwbool* scattered;
+        int* scattered;
         int capacity = (int) ctx->sidmNeighbors;
         int nDark = 0;
         int nLargeP = 0;
 
-        /* Kept on the state so the body output can record this step. */
+        /* Per-body diagnostics for the body output, kept on the state. */
         if (st->sidmScattered == NULL) {
-            st->sidmScattered = (mwbool*) mwCallocA((size_t) st->nbody, sizeof(mwbool));
-            if (st->sidmScattered == NULL)
+            st->sidmScattered = (int*) mwCallocA((size_t) st->nbody, sizeof(int));
+            st->sidmScatterProb = (real*) mwCallocA((size_t) st->nbody, sizeof(real));
+            st->sidmNeighborCount = (int*) mwCallocA((size_t) st->nbody, sizeof(int));
+            st->sidmHaloDeltaE = (real*) mwCallocA((size_t) st->nbody, sizeof(real));
+            if (!st->sidmScattered || !st->sidmScatterProb || !st->sidmNeighborCount || !st->sidmHaloDeltaE)
                 return NBODY_ERROR;
-        } else {
-            int k;
-            for (k = 0; k < st->nbody; k++)
-                st->sidmScattered[k] = FALSE;
+        }
+        /* Dark matter starts at -1 for P and the neighbor count; its own turn
+         * overwrites them. One hit as a partner before its turn never takes
+         * it and keeps -1. Baryons never take a turn and stay at 0. */
+        for (i = 0; i < st->nbody; i++) {
+            mwbool dark = st->bodytab[i].bodynode.type <= -1;
+            st->sidmScattered[i] = 0;
+            st->sidmScatterProb[i] = dark ? -1.0 : 0.0;
+            st->sidmNeighborCount[i] = dark ? -1 : 0;
+            st->sidmHaloDeltaE[i] = 0.0;
         }
         scattered = st->sidmScattered;
 
@@ -1124,6 +1133,9 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
             sidmScatterParticle(&st->tree, &st->bodytab[b], ctx, st->sidmJeans, &pq, neighbors, channelProb,
                                 &st->sidmPrng, st->bodytab, st->nbody, scattered, barTime,
                                 &prob, &found, &haloDeltaE);
+            st->sidmScatterProb[b] = prob;
+            st->sidmNeighborCount[b] = found;
+            st->sidmHaloDeltaE[b] = haloDeltaE;
             if (prob > SIDM_LARGE_STEP_PROB)
                 nLargeP++;
         }

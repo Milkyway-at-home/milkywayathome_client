@@ -73,26 +73,34 @@ static void nbPrintSidmHeader(FILE* f, const NBodyCtx* ctx)
 {
     if (ctx->useSIDM)
     {
-        fprintf(f, " %22s", "scattered");
+        fprintf(f, " %22s %22s %22s %22s", "scattered", "scatterProb", "nNeighbors", "haloDeltaE");
     }
     fprintf(f, "\n");
 }
 
+/* scattered: 0 none, 1 neighbor, 2 halo, on the most recent SIDM step.
+ * scatterProb: P_i from the particle's own turn; -1 if it was hit as a
+ * partner before its turn. nNeighbors: neighbors found on its own turn; -1
+ * likewise. haloDeltaE: energy it lost to the halo, SMU (kpc/Gyr)^2, else 0.
+ * Baryons, bodies before the first SIDM step and the saved best-likelihood
+ * table (an earlier step) get 0 in all four. */
 static void nbPrintSidmColumns(FILE* f, const NBodyCtx* ctx, const NBodyState* st,
                                const Body* outputTab, const Body* p)
 {
     if (ctx->useSIDM)
     {
-        int scatteredNow = 0;
+        int code = 0, nNeighbors = 0;
+        real prob = 0.0, deltaE = 0.0;
         int bodyIndex = (int) (p - outputTab);
-        /* The flags describe bodytab on the step that produced this state. A
-         * saved best-likelihood copy is from an earlier step and gets 0. */
         if (outputTab == st->bodytab && st->sidmScattered
-            && bodyIndex >= 0 && bodyIndex < st->nbody && st->sidmScattered[bodyIndex])
+            && bodyIndex >= 0 && bodyIndex < st->nbody)
         {
-            scatteredNow = 1;
+            code = st->sidmScattered[bodyIndex];
+            prob = st->sidmScatterProb[bodyIndex];
+            nNeighbors = st->sidmNeighborCount[bodyIndex];
+            deltaE = st->sidmHaloDeltaE[bodyIndex];
         }
-        fprintf(f, ", %8d", scatteredNow);
+        fprintf(f, ", %8d, %22.15e, %8d, %22.15e", code, prob, nNeighbors, deltaE);
     }
     fprintf(f, "\n");
 }

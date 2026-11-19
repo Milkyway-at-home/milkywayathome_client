@@ -460,9 +460,19 @@ typedef struct MW_ALIGN_TYPE
      * checkpoints. */
     dsfmt_t sidmPrng;
 
-    /* One entry per body. True if that body scattered on the most recent step.
-     * Owned by the state. Not part of a checkpoint. */
-    mwbool* sidmScattered;
+    /* SIDM diagnostics, one entry per body, for the most recent SIDM step.
+     * Allocated at the first SIDM step, owned by the state, not part of a
+     * checkpoint. They are the extra body-output columns.
+     *   sidmScattered      0 none, 1 neighbor, 2 halo
+     *   sidmScatterProb    P_i (Eq. 28) from the particle's own turn
+     *   sidmNeighborCount  neighbors found on its own turn
+     *   sidmHaloDeltaE     energy lost to the halo (Eq. 32), else 0
+     * A dark-matter particle hit as a partner before its own turn never takes
+     * the turn and keeps -1 for P_i and the neighbor count. Baryons are 0. */
+    int* sidmScattered;
+    real* sidmScatterProb;
+    int* sidmNeighborCount;
+    real* sidmHaloDeltaE;
 
     /* Halo sigma_r(r, theta) for sidmDispersion "jeans", built at the first
      * SIDM step of a run. Owned by the state. Not part of a checkpoint: a
@@ -484,7 +494,7 @@ typedef struct MW_ALIGN_TYPE
                            0,                                                               \
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, FALSE, FALSE, FALSE,      \
                            FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE,   \
-                           FALSE, FALSE, FALSE, 0, NULL, NULL, NULL, NULL, {0}, NULL, NULL}
+                           FALSE, FALSE, FALSE, 0, NULL, NULL, NULL, NULL, {0}, NULL, NULL, NULL, NULL, NULL}
 
 
 /* The context tracks settings of the simulation.  It should be set
@@ -684,7 +694,7 @@ NBodyStatus nbInitNBodyStateCL(NBodyState* st, const NBodyCtx* ctx);
 
 int destroyNBodyState(NBodyState* st);
 
-/* Free what SIDM keeps on the state (flags, Jeans grid) and clear the
+/* Free what SIDM keeps on the state (diagnostics, Jeans grid) and clear the
  * pointers. Also used on a state just copied from a checkpoint, whose
  * pointers belong to the process that wrote it. */
 void nbFreeSidmState(NBodyState* st);

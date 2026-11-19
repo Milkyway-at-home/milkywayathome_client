@@ -188,6 +188,12 @@ void nbFreeSidmState(NBodyState* st)
 {
     mwFreeA(st->sidmScattered);
     st->sidmScattered = NULL;
+    mwFreeA(st->sidmScatterProb);
+    st->sidmScatterProb = NULL;
+    mwFreeA(st->sidmNeighborCount);
+    st->sidmNeighborCount = NULL;
+    mwFreeA(st->sidmHaloDeltaE);
+    st->sidmHaloDeltaE = NULL;
     nbSidmJeansFree(st->sidmJeans);
     st->sidmJeans = NULL;
 }

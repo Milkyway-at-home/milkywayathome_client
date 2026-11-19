@@ -17,6 +17,11 @@
 #include "nbody_sidm_jeans.h"
 #include "nbody_tree.h"
 
+/* The diagnostics checks compare exact sentinel values (0 and -1). */
+#if defined(__GNUC__) && !defined(__INTEL_COMPILER)
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
+
 #define TEST_SEED 20261119u
 
 static int failures = 0;
@@ -366,6 +371,69 @@ static void testUniformBoxRate(int k)
     destroyNBodyState(&st);
 }
 
+/* The per-body diagnostics written to the body output follow their rules:
+ * codes are 0/1/2 and neighbor scatters come in pairs; -1 for P and the
+ * neighbor count marks exactly the partners hit before their own turn; the
+ * halo energy is nonzero only for halo scatters; baryons are all 0. A strong
+ * halo channel and dense box make all cases common. */
+static void testDiagnostics(void)
+{
+    const int n = 4000, nBaryon = 200;
+    NBodyCtx ctx = sidmTestCtx();
+    NBodyState st = EMPTY_NBODYSTATE;
+    Body* bodies = makeUniformBox(n, 1.0, TEST_SEED + 4);
+    int i, s, pairs = 0, partners = 0, halo = 0, turns = 0, ok = 1;
+
+    printf("Per-body diagnostics (output columns)\n");
+    for (i = 0; i < nBaryon; i++)
+        bodies[i].bodynode.type = BODY(FALSE);   /* baryon, type +1 */
+    for (i = 0; i < n; i++)                      /* move the box into an NFW halo */
+        Pos(&bodies[i]) = mw_addv(Pos(&bodies[i]), vec3(10.0, 0.0, 0.0));
+    setNFWMassHalo(&ctx);
+    ctx.sidmCrossSection = 0.05 / ((real) n * 2.26 * ctx.timestep);
+    setInitialNBodyState(&st, &ctx, bodies, n);
+
+    for (s = 0; s < 5; s++)
+    {
+        int ones = 0;
+        if (nbStatusIsFatal(nbSidmNeighbors(&ctx, &st)))
+            ok = 0;
+        for (i = 0; i < n; i++)
+        {
+            int code = st.sidmScattered[i], nn = st.sidmNeighborCount[i];
+            real p = st.sidmScatterProb[i], dE = st.sidmHaloDeltaE[i];
+            if (i < nBaryon)
+            {
+                ok = ok && code == 0 && nn == 0 && p == 0.0 && dE == 0.0;
+                continue;
+            }
+            ok = ok && code >= 0 && code <= 2;
+            ones += code == 1;
+            if (p < 0.0)
+            {
+                /* never took a turn: must have been hit as a partner */
+                ok = ok && p == -1.0 && nn == -1 && code == 1 && dE == 0.0;
+                partners++;
+            }
+            else
+            {
+                ok = ok && p < 1.0 && nn >= 0;
+                turns++;
+            }
+            if (code == 2)
+                halo++;
+            else
+                ok = ok && dE == 0.0;
+        }
+        ok = ok && ones % 2 == 0;
+        pairs += ones / 2;
+    }
+    printf("    %d turns, %d neighbor pairs, %d partners hit before their turn, %d halo scatters\n",
+           turns, pairs, partners, halo);
+    check(ok && pairs > 0 && partners > 0 && halo > 0, "codes, -1 markers, halo energy and baryons follow the rules");
+    destroyNBodyState(&st);
+}
+
 /* Same seed, same box: two runs give bit-identical velocities. */
 static void testReproducible(void)
 {
@@ -660,7 +728,7 @@ static void testJeansInStep(void)
     destroyNBodyState(&st);
 }
 
-/* With no argument every group runs. "halo", "box" or "jeans" runs one. */
+/* With no argument every group runs. "halo", "box", "output" or "jeans" runs one. */
 int main(int argc, char** argv)
 {
     const char* only = argc > 1 ? argv[1] : NULL;
@@ -680,6 +748,10 @@ int main(int argc, char** argv)
         testUniformBoxRate(32);
         testUniformBoxRate(64);
         testReproducible();
+    }
+    if (RUN_GROUP("box") || RUN_GROUP("output"))
+    {
+        testDiagnostics();
     }
     if (RUN_GROUP("jeans"))
     {
