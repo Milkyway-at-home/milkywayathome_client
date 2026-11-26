@@ -589,6 +589,9 @@ char* showNBodyCtx(const NBodyCtx* ctx)
                      "  sidmDispersion  = %s\n"
                      "  sidmBeta        = %s\n"
                      "  sidmVelDisp     = %f\n"
+                     "  sidmJeansRmax   = %f\n"
+                     "  sidmJeansRows   = %u\n"
+                     "  sidmJeansRays   = %u\n"
                      "  potentialType   = %s\n"
                      "  pot = %s\n"
                      "};\n",
@@ -616,6 +619,9 @@ char* showNBodyCtx(const NBodyCtx* ctx)
                      showSidmDispersion(ctx->sidmDispersion),
                      showSidmBeta(ctx->sidmBeta),
                      ctx->sidmVelDisp,
+                     ctx->sidmJeansRmax,
+                     ctx->sidmJeansRows,
+                     ctx->sidmJeansRays,
                      showExternalPotentialType(ctx->potentialType),
                      potBuf
             ))

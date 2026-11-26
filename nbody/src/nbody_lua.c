@@ -621,9 +621,9 @@ int nbSetup(NBodyCtx* ctx, NBodyState* st, const NBodyFlags* nbf)
     rc = nbEvaluateInitialNBodyState(luaSt, ctx, st);
     lua_close(luaSt);
 
-    /* The SIDM stream follows the run seed (-e), like the rest of the run. */
+    /* The SIDM stream follows the run seed (-e), with its own label. */
     if (rc == 0)
-        dsfmt_init_gen_rand(&st->sidmPrng, nbf->seed);
+        nbSidmSeed(st, nbf->seed);
 
     // Generate initial output if requested
     #ifdef NBODY_DEV_OPTIONS

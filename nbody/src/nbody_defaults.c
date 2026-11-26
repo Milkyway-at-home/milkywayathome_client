@@ -102,6 +102,9 @@ const NBodyCtx defaultNBodyCtx =
     /* .sidmDispersion  */  SidmDispersionJeans,
     /* .sidmBeta        */  SidmBetaLudlow,
     /* .sidmVelDisp     */  0.0,
+    /* .sidmJeansRmax   */  150.0, /* Default numbers for Modified MilkyWayPotential2014 */
+    /* .sidmJeansRows   */  526,
+    /* .sidmJeansRays   */  91,
 
     /* .pot             */  EMPTY_POTENTIAL
 };

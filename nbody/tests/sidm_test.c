@@ -1,5 +1,4 @@
-/* Tests for the SIDM scatter step. Equation numbers refer to the SIDM halo
- * scattering spec (revision 7, 18 Nov 2026).
+/* Tests for the SIDM scatter step.
  *
  * Units: kpc, Gyr, structure mass units, G = 1. Every Monte Carlo check uses a
  * fixed seed, so a failure is reproducible.
@@ -91,7 +90,7 @@ static Body* makeDarkBodies(int n)
     return bodies;
 }
 
-/* Eq. 25: the draw has width sigma_r along rhat and sigma_t across it, zero
+/* The halo draw has width sigma_r along rhat and sigma_t across it, zero
  * mean, and no radial-tangential correlation. */
 static void testHaloDrawWidths(void)
 {
@@ -105,7 +104,7 @@ static void testHaloDrawWidths(void)
     dsfmt_t prng;
     int i;
 
-    printf("Halo draw widths (Eq. 25)\n");
+    printf("Halo draw widths\n");
     dsfmt_init_gen_rand(&prng, TEST_SEED);
     for (i = 0; i < n; i++)
     {
@@ -126,9 +125,9 @@ static void testHaloDrawWidths(void)
     check(fabs(sr1) < 0.01 && fabs(mr) < 0.01, "zero mean and no radial-tangential covariance");
 }
 
-/* Plan, Phase 2: at v = 0 the chosen halo partners have mean |v - u| = 1.880
- * sigma. Each draw is weighted by its scatter probability 1 - exp(-k |v - u|)
- * (Eq. 27 inside Eq. 28); a small k makes this E|u|^2 / E|u| = 3 / sqrt(8/pi). */
+/* At v = 0 the chosen halo partners have mean |v - u| = 1.880
+ * sigma. Each draw is weighted by its scatter probability 1 - exp(-k |v - u|);
+ * a small k makes this E|u|^2 / E|u| = 3 / sqrt(8/pi). */
 static void testHaloPartnerMean(void)
 {
     const int n = 1000000;
@@ -139,7 +138,7 @@ static void testHaloPartnerMean(void)
     int i;
     real mean, want = 3.0 / mw_sqrt(8.0 / M_PI);
 
-    printf("Halo partner speed at v = 0 (Eqs. 25, 27)\n");
+    printf("Halo partner speed at v = 0\n");
     dsfmt_init_gen_rand(&prng, TEST_SEED + 1);
     for (i = 0; i < n; i++)
     {
@@ -189,7 +188,7 @@ static void testHaloKickUsesSameDraw(void)
     real sum = 0.0, sum2 = 0.0;
     int accepted = 0, i, statusOk = 1;
 
-    printf("Halo kick reuses the drawn partner (Eq. 31)\n");
+    printf("Halo kick reuses the drawn partner\n");
     setNFWMassHalo(&ctx);
     rho = nbHaloDensity(&ctx.pot, pos);
     /* k = kappa rho dt per unit speed; pick kappa so k = 0.05 */
@@ -307,8 +306,8 @@ static Body* makeUniformBox(int n, real sigma, uint32_t seed)
     return bodies;
 }
 
-/* Plan, Phase 3: in a uniform box the scatter rate per particle matches
- * Eq. 3, kappa rho <|v_i - v_j|> dt, within 5% at k = 16, 32 and 64. Elastic
+/* In a uniform box the scatter rate per particle matches
+ * kappa rho <|v_i - v_j|> dt, within 5% at k = 16, 32 and 64. Elastic
  * scatters keep the velocities Maxwellian, and the SIDM step does not move
  * particles, so the box stays the same while the step repeats. Only particles
  * at least 2.5 neighbor radii from every face are counted, so they and every
@@ -326,7 +325,7 @@ static void testUniformBoxRate(int k)
     real vsum2 = 0.0, rhoLocal, meanRel, rate, measured, se;
     char what[128];
 
-    printf("Uniform box, k = %d (Eqs. 3, 5)\n", k);
+    printf("Uniform box, k = %d\n", k);
     ctx.sidmNeighbors = (unsigned int) k;
     ctx.sidmRadius = 0.3;                  /* well past the k-th neighbor: lists are full */
     ctx.sidmCrossSection = target / ((real) n * 4.0 * sigma / mw_sqrt(M_PI) * ctx.timestep);
@@ -344,7 +343,7 @@ static void testUniformBoxRate(int k)
               && Z(x) > outer && Z(x) < 1.0 - outer;
         vsum2 += mw_sqrv(Vel(&st.bodytab[i]));
     }
-    /* Exact rate (Eq. 3) from this sample: the density of the region the
+    /* Exact rate from this sample: the density of the region the
      * counted particles and their neighbors occupy, and the sample's own
      * dispersion. A random box is a few percent denser or thinner in places,
      * and the scatter rate follows the local density. */
@@ -461,6 +460,47 @@ static void testReproducible(void)
     destroyNBodyState(&b);
 }
 
+/* The SIDM stream comes from the run seed with its own label (nbSidmSeed):
+ * the same seed gives the same draws, but never the draws of
+ * DSFMT.create(seed), which the workunit uses to build the bodies. */
+static void testOwnStream(void)
+{
+    const uint32_t seed = 54231651u;
+    NBodyCtx ctx = sidmTestCtx();
+    NBodyState a = EMPTY_NBODYSTATE, b = EMPTY_NBODYSTATE, fresh = EMPTY_NBODYSTATE;
+    dsfmt_t workunit;
+    int i, same = 1, shared = 0, defaultSame = 1;
+
+    printf("SIDM random stream\n");
+    nbSidmSeed(&a, seed);
+    nbSidmSeed(&b, seed);
+    dsfmt_init_gen_rand(&workunit, seed);   /* what DSFMT.create(seed) does */
+    for (i = 0; i < 1000; i++)
+    {
+        double x = dsfmt_genrand_open_open(&a.sidmPrng);
+        double y = dsfmt_genrand_open_open(&b.sidmPrng);
+        double w = dsfmt_genrand_open_open(&workunit);
+        if (memcmp(&x, &y, sizeof(x)) != 0)
+            same = 0;
+        if (memcmp(&x, &w, sizeof(x)) == 0)
+            shared++;
+    }
+    check(same, "same seed gives the same SIDM draws");
+    check(shared == 0, "SIDM draws differ from DSFMT.create(seed) at each of the first 1000");
+
+    setInitialNBodyState(&fresh, &ctx, makeDarkBodies(1), 1);
+    nbSidmSeed(&a, NBODY_SIDM_DEFAULT_SEED);
+    for (i = 0; i < 100; i++)
+    {
+        double x = dsfmt_genrand_open_open(&a.sidmPrng);
+        double y = dsfmt_genrand_open_open(&fresh.sidmPrng);
+        if (memcmp(&x, &y, sizeof(x)) != 0)
+            defaultSame = 0;
+    }
+    check(defaultSame, "a new state starts from the default seed with the SIDM label");
+    destroyNBodyState(&fresh);
+}
+
 /* The sample workunit's Milky Way: Hernquist bulge, Miyamoto-Nagai disk and
  * Halo.nfwmass (for_developers.lua). */
 static Potential milkyWay(void)
@@ -556,7 +596,7 @@ static void testBetaLaws(void)
     const real ludlow[3] = { 0.037, 0.244, 0.304 };
     int i, ok = 1;
 
-    printf("Anisotropy laws (Eqs. 18-20)\n");
+    printf("Anisotropy laws\n");
     for (i = 0; i < 3; i++)
     {
         real b1 = nbSidmBeta(SidmBetaHansenStadel, gammas[i]);
@@ -568,7 +608,15 @@ static void testBetaLaws(void)
     check(ok, "beta matches the spec's table and stays below 1");
 }
 
-/* Plan, Phase 4: the isotropic NFW-only grid matches Lokas & Mamon (2001)
+/* The grid at the context's default size (sidmJeansRmax, sidmJeansRows,
+ * sidmJeansRays; sized by sidm_figures/jeans_grid_size.py). */
+static NBodySidmJeansGrid* defaultJeansGrid(const Potential* pot, SidmBeta law, NBodyStatus* rc)
+{
+    return nbSidmJeansBuild(pot, law, defaultNBodyCtx.sidmJeansRmax, (int) defaultNBodyCtx.sidmJeansRows,
+                            (int) defaultNBodyCtx.sidmJeansRays, 0.0, rc);
+}
+
+/* The isotropic NFW-only grid matches Lokas & Mamon (2001)
  * to 0.1%, measured between grid points. */
 static void testJeansLokasMamon(void)
 {
@@ -576,7 +624,7 @@ static void testJeansLokasMamon(void)
     const real angles[] = { 0.0, 45.0, 90.0 };
     Potential pot = nfwOnly();
     NBodyStatus rc;
-    NBodySidmJeansGrid* grid = nbSidmJeansBuild(&pot, SidmBetaZero, 0.0, &rc);
+    NBodySidmJeansGrid* grid = defaultJeansGrid(&pot, SidmBetaZero, &rc);
     real worst = 0.0;
     size_t i, j;
 
@@ -604,38 +652,117 @@ static void testJeansLokasMamon(void)
     nbSidmJeansFree(grid);
 }
 
-/* Max relative error of the grid against the fine reference at 10-150 kpc. */
-static real jeansGridError(const Potential* pot, int nR, int verbose)
+/* Worst relative error of an nR x nTheta grid (edge at the default) against
+ * the fine reference, over the given radii and latitudes b = 90 deg - theta. */
+static real jeansGridError(const Potential* pot, SidmBeta law, int nR, int nTheta,
+                           const real* radii, size_t nRadii, const real* lats, size_t nLats)
 {
-    const real radii[] = { 10.0, 17.0, 23.7, 37.0, 50.0, 75.0, 100.0, 150.0 };
-    const real angles[] = { 0.0, 30.0, 67.7, 90.0 };
     NBodyStatus rc;
-    NBodySidmJeansGrid* grid = nbSidmJeansBuildSized(pot, SidmBetaLudlow, 0.0, nR, SIDM_JEANS_NTHETA,
-                                                     SIDM_JEANS_RMIN, SIDM_JEANS_RMAX, &rc);
+    NBodySidmJeansGrid* grid = nbSidmJeansBuildSized(pot, law, 0.0, nR, nTheta, SIDM_JEANS_RMIN,
+                                                     defaultNBodyCtx.sidmJeansRmax, 0.0, &rc);
     real worst = 0.0;
     size_t i, j;
     if (!grid)
         return 1.0;
-    for (i = 0; i < sizeof(radii) / sizeof(radii[0]); i++)
+    for (i = 0; i < nRadii; i++)
     {
-        for (j = 0; j < sizeof(angles) / sizeof(angles[0]); j++)
+        for (j = 0; j < nLats; j++)
         {
-            real sr, st, want = referenceSigma(pot, SidmBetaLudlow, radii[i], angles[j]);
-            nbSidmJeansLookup(grid, atAngle(radii[i], angles[j]), &sr, &st);
+            real sr, st, want = referenceSigma(pot, law, radii[i], 90.0 - lats[j]);
+            nbSidmJeansLookup(grid, atAngle(radii[i], 90.0 - lats[j]), &sr, &st);
             worst = mw_fmax(worst, fabs(sr / want - 1.0));
-            if (verbose && (j == 0 || j == 3))
-                printf("    r = %6.1f, theta = %4.1f: grid %.3f, reference %.3f km/s (%+.4f%%)\n",
-                       radii[i], angles[j], sr * 0.977792, want * 0.977792, 100.0 * (sr / want - 1.0));
         }
     }
     nbSidmJeansFree(grid);
     return worst;
 }
 
-/* Plan, Phase 4: with the full Milky Way and ludlow beta, sigma_r is within
- * 0.1% of a fine reference at 10-150 kpc; the error shrinks with grid size;
- * the outer rows stay close to the reference; and the values match the
- * spec's own table. */
+/* The default size keeps the grid's error in sigma_r below 1e-4 for the sample
+ * Milky Way with every beta law, just above the disk as well as away from it.
+ * The zero law needs the most rows and sets the default. */
+static void testJeansDefaultSize(void)
+{
+    const real radii[] = { 1.0, 5.0, 10.0, 15.0, 23.7, 30.0, 50.0, 75.0, 100.0, 150.0 };
+    const real lats[] = { 0.0, 0.5, 1.0, 2.0, 30.0, 60.0, 90.0 };
+    const SidmBeta laws[3] = { SidmBetaLudlow, SidmBetaHansenStadel, SidmBetaZero };
+    const char* names[3] = { "ludlow", "hansen-stadel", "zero" };
+    Potential pot = milkyWay();
+    real worst = 0.0;
+    int l;
+
+    printf("Jeans grid at the default size (edge %g kpc, %u rows, %u rays), Milky Way\n",
+           defaultNBodyCtx.sidmJeansRmax, defaultNBodyCtx.sidmJeansRows, defaultNBodyCtx.sidmJeansRays);
+    for (l = 0; l < 3; l++)
+    {
+        real e = jeansGridError(&pot, laws[l], (int) defaultNBodyCtx.sidmJeansRows,
+                                (int) defaultNBodyCtx.sidmJeansRays, radii, sizeof(radii) / sizeof(radii[0]),
+                                lats, sizeof(lats) / sizeof(lats[0]));
+        printf("    %-13s worst error %.4f%% at 1-150 kpc, latitudes 0-90 deg\n", names[l], 100.0 * e);
+        worst = mw_fmax(worst, e);
+    }
+    check(worst < 1.0e-4, "within 1e-4 of the fine reference for all three beta laws");
+}
+
+/* The trapezoid error falls as the square of the step: a third of the step
+ * cuts it about 9 times. Measured on the rays (pole and plane), where only
+ * the radial step matters. */
+static void testJeansConvergence(void)
+{
+    const real radii[] = { 1.0, 5.0, 10.0, 15.0, 23.7, 30.0, 50.0, 75.0, 100.0, 150.0 };
+    const real lats[] = { 0.0, 90.0 };
+    const int n = (int) defaultNBodyCtx.sidmJeansRows - 1;
+    const int rays = (int) defaultNBodyCtx.sidmJeansRays;
+    Potential pot = milkyWay();
+    real e[3];
+
+    printf("Jeans grid convergence, Milky Way, ludlow beta\n");
+    e[0] = jeansGridError(&pot, SidmBetaLudlow, n / 3 + 1, rays, radii, 10, lats, 2);
+    e[1] = jeansGridError(&pot, SidmBetaLudlow, n + 1, rays, radii, 10, lats, 2);
+    e[2] = jeansGridError(&pot, SidmBetaLudlow, 3 * n + 1, rays, radii, 10, lats, 2);
+    printf("    worst error on the rays: %.5f%% (%d rows), %.5f%% (%d rows), %.5f%% (%d rows)\n",
+           100.0 * e[0], n / 3 + 1, 100.0 * e[1], n + 1, 100.0 * e[2], 3 * n + 1);
+    check(e[0] > 6.0 * e[1] && e[1] > 6.0 * e[2], "a third of the step cuts the error about 9 times");
+}
+
+/* The sum past the edge stops at the first step that adds nothing to it: every
+ * row agrees with a sum carried on to 1e14 kpc to within a few units of the
+ * last place, far below the grid's own error of about 1e-4. */
+static void testJeansZeroGain(void)
+{
+    const int nR = (int) defaultNBodyCtx.sidmJeansRows;
+    const int nT = (int) defaultNBodyCtx.sidmJeansRays;
+    const real edge = defaultNBodyCtx.sidmJeansRmax;
+    Potential pot = milkyWay();
+    NBodyStatus rc;
+    NBodySidmJeansGrid* a = nbSidmJeansBuildSized(&pot, SidmBetaLudlow, 0.0, nR, nT, SIDM_JEANS_RMIN, edge,
+                                                  0.0, &rc);
+    NBodySidmJeansGrid* b = nbSidmJeansBuildSized(&pot, SidmBetaLudlow, 0.0, nR, nT, SIDM_JEANS_RMIN, edge,
+                                                  1.0e14, &rc);
+    real worst = 0.0;
+    int i;
+
+    printf("Jeans sum past the edge, Milky Way, ludlow beta\n");
+    if (!a || !b)
+    {
+        check(0, "grids build");
+        nbSidmJeansFree(a);
+        nbSidmJeansFree(b);
+        return;
+    }
+    for (i = 0; i < nR * nT; i++)
+        worst = mw_fmax(worst, fabs(a->sigmaR[i] - b->sigmaR[i]) / (REAL_EPSILON * fabs(b->sigmaR[i])));
+    printf("    stops after %d-%d points per ray (%d-%d past the edge), out to %.3g kpc\n",
+           a->nSumMin, a->nSumMax, a->nSumMin - nR, a->nSumMax - nR, a->rSumMax);
+    printf("    largest difference from a sum carried to 1e14 kpc: %.1f units of 2^-52\n", worst);
+    check(worst <= 16.0, "every row matches the sum to 1e14 kpc to within 16 units of 2^-52");
+    check(a->rSumMax > 1.0e6, "the sum runs far past the edge before it stops");
+    nbSidmJeansFree(a);
+    nbSidmJeansFree(b);
+}
+
+/* With the full Milky Way and ludlow beta: the values match the spec's own
+ * table, the edge row matches the reference, and lookups past the edge are
+ * flagged. */
 static void testJeansMilkyWay(void)
 {
     /* Spec table: r, sigma_r disk plane, sigma_r z-axis (km/s), beta (ludlow) */
@@ -645,41 +772,24 @@ static void testJeansMilkyWay(void)
         { 50.0, 113.3, 112.6, 0.288 },
         { 100.0, 95.0, 94.8, 0.297 },
     };
-    const real outer[] = { 200.0, 300.0, 400.0 };
+    const real edge = defaultNBodyCtx.sidmJeansRmax;
     Potential pot = milkyWay();
     NBodyStatus rc;
     NBodySidmJeansGrid* grid;
-    real e128, e256, e512, worstOuter = 0.0, worstTable = 0.0;
+    real worstTable = 0.0, worstEdge = 0.0, sr, st;
     size_t i;
 
     printf("Jeans grid, Milky Way potential, ludlow beta\n");
-    e256 = jeansGridError(&pot, 256, 1);
-    e128 = jeansGridError(&pot, 128, 0);
-    e512 = jeansGridError(&pot, 512, 0);
-    printf("    worst error at 10-150 kpc: %.4f%% (128 radii), %.4f%% (256), %.4f%% (512)\n",
-           100.0 * e128, 100.0 * e256, 100.0 * e512);
-    check(e256 < 1.0e-3, "within 0.1% of the fine reference at 10-150 kpc");
-    check(e512 < e256 && e256 < e128, "error shrinks as the grid is refined");
-
-    grid = nbSidmJeansBuild(&pot, SidmBetaLudlow, 0.0, &rc);
+    grid = defaultJeansGrid(&pot, SidmBetaLudlow, &rc);
     if (!grid)
     {
         check(0, "grid builds");
         return;
     }
-    for (i = 0; i < sizeof(outer) / sizeof(outer[0]); i++)
-    {
-        real sr, st, want = referenceSigma(&pot, SidmBetaLudlow, outer[i], 90.0);
-        nbSidmJeansLookup(grid, atAngle(outer[i], 90.0), &sr, &st);
-        worstOuter = mw_fmax(worstOuter, fabs(sr / want - 1.0));
-        printf("    outer row r = %5.0f: grid %.3f, reference %.3f km/s (%+.3f%%)\n",
-               outer[i], sr * 0.977792, want * 0.977792, 100.0 * (sr / want - 1.0));
-    }
-    check(worstOuter < 0.01, "outer rows (200-400 kpc) within 1% of the reference");
 
     for (i = 0; i < 4; i++)
     {
-        real srPlane, srAxis, st, beta;
+        real srPlane, srAxis, beta;
         nbSidmJeansLookup(grid, atAngle(table[i][0], 90.0), &srPlane, &st);
         beta = 1.0 - sqr(st / srPlane);
         nbSidmJeansLookup(grid, atAngle(table[i][0], 0.0), &srAxis, &st);
@@ -690,6 +800,30 @@ static void testJeansMilkyWay(void)
         worstTable = mw_fmax(worstTable, fabs(beta - table[i][3]) / table[i][3]);
     }
     check(worstTable < 2.0e-3, "matches the spec's sigma_r and beta table within 0.2%");
+
+    for (i = 0; i < 2; i++)
+    {
+        real theta = i == 0 ? 0.0 : 90.0;
+        real want = referenceSigma(&pot, SidmBetaLudlow, edge, theta);
+        nbSidmJeansLookup(grid, atAngle(edge, theta), &sr, &st);
+        worstEdge = mw_fmax(worstEdge, fabs(sr / want - 1.0));
+        printf("    edge row r = %g, theta = %g: grid %.4f, reference %.4f km/s (%+.4f%%)\n",
+               edge, theta, sr * 0.977792, want * 0.977792, 100.0 * (sr / want - 1.0));
+    }
+    check(worstEdge < 1.0e-4, "edge row within 1e-4 of the reference");
+    check(!nbSidmJeansLookup(grid, atAngle(149.0, 45.0), &sr, &st)
+          && !nbSidmJeansLookup(grid, atAngle(edge, 45.0), &sr, &st)
+          && nbSidmJeansLookup(grid, atAngle(151.0, 45.0), &sr, &st)
+          && nbSidmJeansLookup(grid, atAngle(200.0, 45.0), &sr, &st),
+          "lookup flags positions beyond the edge, not at or inside it");
+
+    /* beta is the law's exact value at the position, also between rows. */
+    {
+        mwvector x = vec3(20.0, 0.0, 10.0);
+        real r = mw_absv(x), want = nbSidmBeta(SidmBetaLudlow, -1.0 - 2.0 * r / (pot.halo.scaleLength + r));
+        nbSidmJeansLookup(grid, x, &sr, &st);
+        check(fabs((1.0 - sqr(st / sr)) - want) < 1.0e-12, "lookup's beta is the law's exact value between rows");
+    }
 
     /* z < 0 folds onto z > 0, and the potential is axisymmetric. */
     {
@@ -703,21 +837,25 @@ static void testJeansMilkyWay(void)
 }
 
 /* The default path end to end: a SIDM step with the Milky Way builds the grid
- * once and keeps it; a null potential builds nothing. */
+ * once and keeps it; a null potential builds nothing; a particle beyond the
+ * grid's edge sets off the once-per-run warning. */
 static void testJeansInStep(void)
 {
     NBodyCtx ctx = sidmTestCtx();
     NBodyState st = EMPTY_NBODYSTATE;
     struct NBodySidmJeansGrid* first;
+    mwbool warnedBefore;
     int ok;
 
     printf("Jeans path in the SIDM step\n");
     ctx.sidmDispersion = SidmDispersionJeans;
-    setInitialNBodyState(&st, &ctx, makeDarkBodies(1), 1);
+    setInitialNBodyState(&st, &ctx, makeDarkBodies(2), 2);
     Pos(&st.bodytab[0]) = vec3(20.0, 0.0, 5.0);
+    Pos(&st.bodytab[1]) = vec3(200.0, 0.0, 0.0);
 
     nbSidmNeighbors(&ctx, &st);
     check(st.sidmJeans == NULL, "no grid with a null potential");
+    warnedBefore = nbSidmJeansEdgeWarned();
 
     ctx.potentialType = EXTERNAL_POTENTIAL_DEFAULT;
     ctx.pot = milkyWay();
@@ -725,6 +863,7 @@ static void testJeansInStep(void)
     first = st.sidmJeans;
     ok = ok && !nbStatusIsFatal(nbSidmNeighbors(&ctx, &st));
     check(ok && first != NULL && st.sidmJeans == first, "grid built at the first step and kept");
+    check(!warnedBefore && nbSidmJeansEdgeWarned(), "a particle beyond the grid's edge sets off the warning");
     destroyNBodyState(&st);
 }
 
@@ -748,6 +887,7 @@ int main(int argc, char** argv)
         testUniformBoxRate(32);
         testUniformBoxRate(64);
         testReproducible();
+        testOwnStream();
     }
     if (RUN_GROUP("box") || RUN_GROUP("output"))
     {
@@ -758,6 +898,9 @@ int main(int argc, char** argv)
         testBetaLaws();
         testJeansLokasMamon();
         testJeansMilkyWay();
+        testJeansDefaultSize();
+        testJeansConvergence();
+        testJeansZeroGain();
         testJeansInStep();
     }
 

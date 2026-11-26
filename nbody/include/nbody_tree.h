@@ -29,6 +29,7 @@ extern "C" {
 
 NBodyStatus nbMakeTree(const NBodyCtx*, NBodyState*);    /* construct tree structure */
 NBodyStatus nbSidmNeighbors(const NBodyCtx*, NBodyState*); /* neighbor search on the pre-step positions */
+mwbool nbSidmJeansEdgeWarned(void); /* TRUE once a particle has used the Jeans grid beyond its edge */
 
 /* SIDM halo channel pieces, exposed for the tests. */
 mwvector nbSidmDrawHaloVelocity(dsfmt_t* prng, mwvector pos, real sigmaR, real sigmaT);

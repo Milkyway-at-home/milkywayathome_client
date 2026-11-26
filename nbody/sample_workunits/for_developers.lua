@@ -78,14 +78,22 @@ SunVely               = 229.2     -- -- Sun's y-velocity (kpc/Gyr)              
 SunVelz               = 6.9       -- -- Sun's z-velocity (kpc/Gyr)                                             -- --
 
 UseOldSofteningLength = 0         -- -- Uses old softening length formula from v1.76 and eariler               -- --
+-- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
 
-UseSIDM = true                    -- -- Include dark matter self-scattering                                    -- --
-SIDM_neighbors = 32                -- -- Number of neighbors to use for SIDM self-scattering                   -- --
-SIDM_interaction_radius = 0.1      -- -- Interaction radius for SIDM self-scattering (kpc)                     -- --
-SIDM_cross_section = 1.0            -- -- Cross section for SIDM self-scattering (cm^2/g)                      -- --
-SIDM_dispersion = "jeans"           -- -- Halo velocity widths: "jeans", "isothermal" or "constant"            -- --
+
+-- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
+-- -- -- -- -- -- -- -- --  SIDM SETTINGS -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --      
+-- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
+UseSIDM = true                      -- -- Include self-interacting dark matter scattering                      -- --
+SIDM_neighbors = 32                 -- -- Number of nearest neighbors to check for scattering                  -- --
+SIDM_interaction_radius = 0.1       -- -- Maximum distance (kpc) for neighbor search                           -- --
+SIDM_cross_section = 1.0            -- -- SIDM scattering cross section (cm^2/g)                               -- --
+SIDM_dispersion = "jeans"           -- -- Halo velocity dispersion: "jeans", "isothermal" or "constant"        -- --
 SIDM_beta = "ludlow"                -- -- Anisotropy for "jeans": "ludlow", "hansen-stadel" or "zero"          -- --
-SIDM_vel_disp = 0.0                 -- -- Halo dispersion for "constant" only (kpc/Gyr), must be > 0 then      -- --
+SIDM_vel_disp = 0.0                 -- -- Halo dispersion for "constant" only (kpc/Gyr), must be > 0           -- --
+SIDM_jeans_rmax = 150.0             -- -- "jeans" only: Jeans grid max radius (kpc)                            -- --
+SIDM_jeans_rows = 526               -- -- "jeans" only: Number of radius grid points from 0.1 kpc to rmax      -- --
+SIDM_jeans_rays = 91                -- -- "jeans" only: Number of angles from pole to disk plane               -- --
 -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
 
 arg = { ... } -- -- TAKING USER INPUT
@@ -381,7 +389,10 @@ function makeContext()
       sidmCrossSection = SIDM_cross_section,
       sidmDispersion   = SIDM_dispersion,
       sidmBeta         = SIDM_beta,
-      sidmVelDisp      = SIDM_vel_disp
+      sidmVelDisp      = SIDM_vel_disp,
+      sidmJeansRmax    = SIDM_jeans_rmax,
+      sidmJeansRows    = SIDM_jeans_rows,
+      sidmJeansRays    = SIDM_jeans_rays
    }
 end
 

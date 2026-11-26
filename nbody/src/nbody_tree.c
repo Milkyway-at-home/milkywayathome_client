@@ -48,6 +48,15 @@ along with Milkyway@Home.  If not, see <http://www.gnu.org/licenses/>.
 #define SIDM_LARGE_STEP_SHARE 0.01
 static mwbool sidmWarnedLargeStep = FALSE;
 
+/* Warn once per process if a particle looks up the Jeans grid beyond its edge,
+ * where it gets the edge row's sigma_r (too high out there). */
+static mwbool sidmWarnedJeansEdge = FALSE;
+
+mwbool nbSidmJeansEdgeWarned(void)
+{
+    return sidmWarnedJeansEdge;
+}
+
 /* Priority queue struct for nearest neighbor calculations */
 typedef struct {
     Body** neighbors;
@@ -250,7 +259,7 @@ static int nbNearestNeighborsOptimized(const NBodyTree* t, const Body* p, Body**
     return pq->size;
 }
 
-/* Box-Muller transform to generate a standard normal random variable (Eq. 26).
+/* Box-Muller transform to generate a standard normal random variable.
  * mwXrandom draws from the open interval (0, 1), so the log is finite. */
 static real sidmUnitGaussian(dsfmt_t* prng)
 {
@@ -274,7 +283,7 @@ static mwvector sidmRandomDirection(dsfmt_t* prng)
     return vec;
 }
 
-/* Isothermal path (Eq. 7): 1D dispersion of a flat rotation curve at this
+/* Isothermal path: 1D dispersion of a flat rotation curve at this
  * particle. Circular speed is the square root of (inward Milky Way acceleration
  * times the distance from the galactic center). Dispersion is that speed
  * divided by the square root of 2. A null potential returns 0 and does not read
@@ -307,14 +316,17 @@ static real sidmHaloSigma(const NBodyCtx* ctx, mwvector pos, real time)
 }
 
 /* Radial and tangential widths of the halo velocity distribution at pos
- * (Eq. 6), from the path sidmDispersion chooses:
+ * from the path sidmDispersion chooses:
  *   constant:   sigma_r = sigma_t = sidmVelDisp
- *   isothermal: sigma_r = sigma_t = sqrt(r g / 2)              (Eq. 7)
+ *   isothermal: sigma_r = sigma_t = sqrt(r g / 2)
  *   jeans:      sigma_r from the grid, sigma_t = sigma_r sqrt(1 - beta)
- * Returns 0 for both where there is no halo channel. */
-static void sidmHaloWidths(const NBodyCtx* ctx, const NBodySidmJeansGrid* jeans,
-                           mwvector pos, real time, real* sigmaR, real* sigmaT)
+ * Returns 0 for both where there is no halo channel. Returns TRUE only when the
+ * jeans lookup fell beyond the grid's edge. */
+static mwbool sidmHaloWidths(const NBodyCtx* ctx, const NBodySidmJeansGrid* jeans,
+                             mwvector pos, real time, real* sigmaR, real* sigmaT)
 {
+    mwbool beyondEdge = FALSE;
+
     *sigmaR = 0.0;
     *sigmaT = 0.0;
 
@@ -327,7 +339,7 @@ static void sidmHaloWidths(const NBodyCtx* ctx, const NBodySidmJeansGrid* jeans,
 
         case SidmDispersionJeans:
             if (jeans)
-                nbSidmJeansLookup(jeans, pos, sigmaR, sigmaT);
+                beyondEdge = nbSidmJeansLookup(jeans, pos, sigmaR, sigmaT);
             break;
 
         case SidmDispersionIsothermal:
@@ -339,12 +351,13 @@ static void sidmHaloWidths(const NBodyCtx* ctx, const NBodySidmJeansGrid* jeans,
         default:
             mw_fail("Invalid sidmDispersion %d\n", (int) ctx->sidmDispersion);
     }
+    return beyondEdge;
 }
 
-/* One halo partner velocity u (Eq. 25): w is three standard normals, and
+/* One halo partner velocity u: w is three standard normals, and
  * u = sigma_t w + (sigma_r - sigma_t)(w . rhat) rhat. Along rhat this is
- * sigma_r w_r; across rhat it is sigma_t times a 2D standard normal. That is
- * Eq. 24 without the angles, so it also works on the z-axis. At the origin
+ * sigma_r w_r; across rhat it is sigma_t times a 2D standard normal. It needs
+ * no angles, so it also works on the z-axis. At the origin
  * there is no rhat, and the draw is isotropic with sigma_r. */
 mwvector nbSidmDrawHaloVelocity(dsfmt_t* prng, mwvector pos, real sigmaR, real sigmaT)
 {
@@ -371,10 +384,10 @@ mwvector nbSidmDrawHaloVelocity(dsfmt_t* prng, mwvector pos, real sigmaR, real s
     return u;
 }
 
-/* Halo kick (Eq. 31) with the same u that set the halo probability. The halo
+/* Halo kick with the same u that set the halo probability. The halo
  * partner has the particle's mass, the scatter is elastic and isotropic in the
  * center-of-mass frame, and only the simulation particle changes. Returns the
- * kinetic energy the particle lost to the halo (Eq. 32),
+ * kinetic energy the particle lost to the halo,
  * 1/2 m (|v|^2 - |v'|^2), in SMU (kpc/Gyr)^2. A negative value means a fast
  * halo particle heated it. Baryons do not scatter. */
 real nbSidmHaloKick(Body* p, dsfmt_t* prng, mwvector u)
@@ -460,13 +473,15 @@ static void sidmNeighborScatter(Body* a, Body* b, dsfmt_t* prng)
 /* One SIDM turn for dark-matter particle p: find its neighbors, add up the
  * channel probabilities, and scatter with at most one partner (a neighbor or
  * the halo). Returns 0 for no scatter, 1 for a neighbor, 2 for the halo.
- * *probOut is P_i (Eq. 28), *foundOut the number of neighbors found, and
- * *haloDeltaE the energy the particle lost to the halo (Eq. 32, else 0). */
+ * *probOut is P_i, *foundOut the number of neighbors found,
+ * *haloDeltaE the energy the particle lost to the halo (else 0), and
+ * *beyondEdge whether its Jeans lookup fell beyond the grid's edge. */
 static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
                                const NBodySidmJeansGrid* jeans,
                                NeighborPQ* pq, Body** neighbors, real* channelProb,
                                dsfmt_t* prng, Body* bodytab, int nbody, int* scattered,
-                               real time, real* probOut, int* foundOut, real* haloDeltaE) {
+                               real time, real* probOut, int* foundOut, real* haloDeltaE,
+                               mwbool* beyondEdge) {
     const int capacity = pq->capacity;
     const real cutoff = ctx->sidmRadius;
     int found = nbNearestNeighborsOptimized(t, p, neighbors, pq, SIDM_CUTOFF_RADIUS2(cutoff));
@@ -476,8 +491,9 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
     *probOut = 0.0;
     *foundOut = found;
     *haloDeltaE = 0.0;
+    *beyondEdge = FALSE;
 
-    /* Sphere centered on this particle (Eq. 2). A full neighbor list uses the
+    /* Sphere centered on this particle. A full neighbor list uses the
      * farthest neighbor, which is the smallest sphere that contains this
      * particle and those neighbors. A short list means the search stopped
      * at the interaction radius, so the sphere has radius h. */
@@ -507,8 +523,8 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
 
     /* Halo channel. Halo density comes from the analytic profile at this
      * position; a null potential has no halo channel and draws nothing, so its
-     * random sequence is unchanged. Otherwise one halo velocity u is drawn
-     * (Eq. 25). It sets the halo probability (Eq. 27, not halved: halo
+     * random sequence is unchanged. Otherwise one halo velocity u is drawn.
+     * It sets the halo probability (not halved: halo
      * particles never take a turn) and, if the halo channel wins, the kick.
      * Partners are then distributed as f(u)|v - u|, as in a real gas. */
     const mwvector p_vel = Vel(p);
@@ -520,21 +536,20 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
     if (ctx->potentialType == EXTERNAL_POTENTIAL_DEFAULT) {
         real rhoHalo = nbHaloDensity(&ctx->pot, pos0);
         real sigmaR, sigmaT;
-        sidmHaloWidths(ctx, jeans, pos0, time, &sigmaR, &sigmaT);
+        *beyondEdge = sidmHaloWidths(ctx, jeans, pos0, time, &sigmaR, &sigmaT);
         if (rhoHalo > 0.0 && sigmaR > 0.0) {
             haloVel = nbSidmDrawHaloVelocity(prng, pos0, sigmaR, sigmaT);
             halo_probability = cross_section * rhoHalo * mw_distv(p_vel, haloVel) * dt;
         }
     }
 
-    /* Neighbor channels (Eq. 5). Each neighbor j carries its own share of the
+    /* Neighbor channels. Each neighbor j carries its own share of the
      * local density, m_j / V, so the shares add up to the density once
      * (Koda & Shapiro 2011). Every pair can be started from either side, by
      * i's turn or by j's, so the pair probability is halved:
      * p_ij = 1/2 kappa (m_j / V) |v_i - v_j| dt. The halo channel above is not
      * halved, because halo particles never take a turn. A neighbor that already
-     * scattered this step is left out of S and out of the choice (E_i in
-     * Eq. 28). */
+     * scattered this step is left out of S and out of the choice. */
     real S = 0.0;
     int i;
     for (i = 0; i < found; i++) {
@@ -557,9 +572,9 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
         S += halo_probability;
 
     /* Expected number of scatters S in the step; the chance of at least one is
-     * P = 1 - exp(-S) (Eq. 28). Draw xi in [0, 1): xi > P is no scatter.
+     * P = 1 - exp(-S). Draw xi in [0, 1): xi > P is no scatter.
      * Otherwise channel c is chosen with probability p_c / S: the first c whose
-     * running sum of p_c / S * P passes xi (Eq. 29). */
+     * running sum of p_c / S * P passes xi. */
     const real P = 1.0 - mw_exp(-S);
     *probOut = P;
 
@@ -591,7 +606,7 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
     }
 
     if (channel >= 0) {
-        /* Pair kick (Eq. 30). Both particles are flagged and take no further
+        /* Pair kick. Both particles are flagged and take no further
          * part this step. */
         Body* partner = neighbors[channel];
         int selfIndex = (int) (p - bodytab);
@@ -604,7 +619,7 @@ static int sidmScatterParticle(const NBodyTree* t, Body* p, const NBodyCtx* ctx,
         return 1;
     }
     if (channel == -2) {
-        /* Halo kick with the u that set the halo probability (Eq. 31). */
+        /* Halo kick with the u that set the halo probability. */
         int selfIndex = (int) (p - bodytab);
         *haloDeltaE = nbSidmHaloKick(p, prng, haloVel);
         if (selfIndex >= 0 && selfIndex < nbody)
@@ -1039,7 +1054,8 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
         && ctx->potentialType == EXTERNAL_POTENTIAL_DEFAULT
         && st->sidmJeans == NULL)
     {
-        st->sidmJeans = nbSidmJeansBuild(&ctx->pot, ctx->sidmBeta,
+        st->sidmJeans = nbSidmJeansBuild(&ctx->pot, ctx->sidmBeta, ctx->sidmJeansRmax,
+                                         (int) ctx->sidmJeansRows, (int) ctx->sidmJeansRays,
                                          st->step * ctx->timestep - st->previousForwardTime, &rc);
         if (st->sidmJeans == NULL)
             return nbStatusIsFatal(rc) ? rc : NBODY_ERROR;
@@ -1062,6 +1078,8 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
         int capacity = (int) ctx->sidmNeighbors;
         int nDark = 0;
         int nLargeP = 0;
+        int nBeyondEdge = 0;
+        real rBeyondEdge = 0.0;
 
         /* Per-body diagnostics for the body output, kept on the state. */
         if (st->sidmScattered == NULL) {
@@ -1127,17 +1145,22 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
             real prob;
             int found;
             real haloDeltaE;
+            mwbool beyondEdge;
 
             if (scattered[b])
                 continue;   /* hit as a partner earlier this step */
             sidmScatterParticle(&st->tree, &st->bodytab[b], ctx, st->sidmJeans, &pq, neighbors, channelProb,
                                 &st->sidmPrng, st->bodytab, st->nbody, scattered, barTime,
-                                &prob, &found, &haloDeltaE);
+                                &prob, &found, &haloDeltaE, &beyondEdge);
             st->sidmScatterProb[b] = prob;
             st->sidmNeighborCount[b] = found;
             st->sidmHaloDeltaE[b] = haloDeltaE;
             if (prob > SIDM_LARGE_STEP_PROB)
                 nLargeP++;
+            if (beyondEdge) {
+                nBeyondEdge++;
+                rBeyondEdge = mw_fmax(rBeyondEdge, mw_absv(Pos(&st->bodytab[b])));
+            }
         }
 
         /* P = 1 - exp(-S) caps a particle at one scatter per step, so a large
@@ -1149,6 +1172,17 @@ NBodyStatus nbSidmNeighbors(const NBodyCtx* ctx, NBodyState* st)
                       "use a smaller timestep or cross section. (Shown once.)\n",
                       st->step, 100.0 * (real) nLargeP / (real) nDark, SIDM_LARGE_STEP_PROB);
             sidmWarnedLargeStep = TRUE;
+        }
+
+        /* Beyond its edge the Jeans grid gives the edge row, whose sigma_r is
+         * too high there; sidmJeansRmax sets the edge. */
+        if (!sidmWarnedJeansEdge && nBeyondEdge > 0) {
+            mw_printf("Warning: on SIDM step %u, %d dark-matter particles were beyond the Jeans grid's "
+                      "edge at %g kpc (farthest %.1f kpc). They use the edge value of sigma_r, which is "
+                      "too high out there; raise sidmJeansRmax (and rerun "
+                      "sidm_figures/jeans_grid_size.py for sidmJeansRows). (Shown once.)\n",
+                      st->step, nBeyondEdge, ctx->sidmJeansRmax, rBeyondEdge);
+            sidmWarnedJeansEdge = TRUE;
         }
 
         mwFreeA(pq.neighbors);

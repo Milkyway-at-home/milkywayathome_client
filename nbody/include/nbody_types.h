@@ -165,7 +165,7 @@ typedef enum
     Exact
 } criterion_t;
 
-/* Where the SIDM halo velocity widths come from (Lua sidmDispersion). */
+/* SIDM halo velocity widths */
 typedef enum
 {
     InvalidSidmDispersion = InvalidEnum,
@@ -174,7 +174,7 @@ typedef enum
     SidmDispersionConstant      /* "constant": sigma_r = sigma_t = sidmVelDisp */
 } SidmDispersion;
 
-/* Velocity anisotropy law used by the "jeans" path (Lua sidmBeta). */
+/* Velocity anisotropy rule used by the "jeans" path */
 typedef enum
 {
     InvalidSidmBeta = InvalidEnum,
@@ -454,29 +454,15 @@ typedef struct MW_ALIGN_TYPE
   #endif /* NBODY_OPENCL */
     NBodyWorkSizes* workSizes;
 
-    /* dSFMT state for the SIDM Monte Carlo. Same generator as r_mag and vel_mag.
-     * Seeded with NBODY_SIDM_DEFAULT_SEED in setInitialNBodyState, then with the
-     * run seed (-e) in nbSetup and at step 0 of nbRunSystemPlain. Saved in
-     * checkpoints. */
+    /* dSFMT state for the SIDM Monte Carlo */
     dsfmt_t sidmPrng;
 
-    /* SIDM diagnostics, one entry per body, for the most recent SIDM step.
-     * Allocated at the first SIDM step, owned by the state, not part of a
-     * checkpoint. They are the extra body-output columns.
-     *   sidmScattered      0 none, 1 neighbor, 2 halo
-     *   sidmScatterProb    P_i (Eq. 28) from the particle's own turn
-     *   sidmNeighborCount  neighbors found on its own turn
-     *   sidmHaloDeltaE     energy lost to the halo (Eq. 32), else 0
-     * A dark-matter particle hit as a partner before its own turn never takes
-     * the turn and keeps -1 for P_i and the neighbor count. Baryons are 0. */
-    int* sidmScattered;
+    /* SIDM extra output columns */
+    int* sidmScattered; /* 0 none, 1 neighbor, 2 halo */
     real* sidmScatterProb;
     int* sidmNeighborCount;
     real* sidmHaloDeltaE;
 
-    /* Halo sigma_r(r, theta) for sidmDispersion "jeans", built at the first
-     * SIDM step of a run. Owned by the state. Not part of a checkpoint: a
-     * resumed run rebuilds it. */
     struct NBodySidmJeansGrid* sidmJeans;
 } NBodyState;
 
@@ -485,6 +471,10 @@ typedef struct MW_ALIGN_TYPE
 /* Seed for the SIDM generator of a state that never sees a run seed (Lua's
  * st:step and the tests). An unseeded dSFMT returns -1.0 forever. */
 #define NBODY_SIDM_DEFAULT_SEED 34086709u
+
+/* Second word of the SIDM seed key, "SIDM" in ASCII. Seeding from {seed, tag}
+ * gives SIDM a sequence unrelated to DSFMT.create(seed), the workunit's. */
+#define NBODY_SIDM_STREAM_TAG 0x5349444Du
 
 #define EMPTY_NBODYSTATE { EMPTY_TREE, NULL, NULL, NULL, NULL, NULL, NULL,                  \
                            NULL, ZERO_VECTOR, ZERO_VECTOR,                                  \
@@ -576,15 +566,16 @@ typedef struct MW_ALIGN_TYPE
     time_t checkpointT;        /* Period to checkpoint when not using BOINC */
     unsigned int nStep;
 
-    mwbool useSIDM;                 /* scatter dark matter with itself */
-    unsigned int sidmNeighbors;     /* neighbors used for the scatter probability */
-    real sidmRadius;                /* interaction radius, kpc */
-    real sidmCrossSection;          /* cross section, kpc^2 per structure mass */
-    /* Choices are enums, not strings: the context is copied byte for byte into
-     * checkpoints, so a string pointer would point at nothing after a resume. */
-    SidmDispersion sidmDispersion;  /* halo widths: jeans (default), isothermal, constant */
-    SidmBeta sidmBeta;              /* anisotropy for jeans: ludlow (default), hansen-stadel, zero */
-    real sidmVelDisp;               /* halo dispersion for constant, kpc/Gyr */
+    mwbool useSIDM;                 /* SIDM physics flag */
+    unsigned int sidmNeighbors;     /* Number of nearest neighbors to check for scattering  */
+    real sidmRadius;                /* Maximum distance (kpc) for neighbor search */
+    real sidmCrossSection;          /* SIDM scattering cross section (cm^2/g) */
+    SidmDispersion sidmDispersion;  /* SIDM halo velocity dispersion */
+    SidmBeta sidmBeta;              /* SIDM velocity anisotropy rule */
+    real sidmVelDisp;               /* SIDM halo dispersion for constant only (kpc/Gyr) */
+    real sidmJeansRmax;             /* SIDM jeans grid max radius (kpc) */
+    unsigned int sidmJeansRows;     /* SIDM jeans grid number of radius grid points */
+    unsigned int sidmJeansRays;     /* SIDM jeans grid number of angle grid points */
 
     Potential pot;
 
@@ -607,10 +598,11 @@ typedef struct MW_ALIGN_TYPE
                          0, 0, 0,                                                                             \
                          FALSE, 0, 0.0, 0.0,                                                                  \
                          InvalidSidmDispersion, InvalidSidmBeta, 0.0,                                         \
+                         0.0, 0, 0,                                                                           \
                          EMPTY_POTENTIAL}
 
-/* 1 cm^2/g -> kpc^2 per structure mass. 1 cm^2/g becomes 4.639155e-5. */
-#define NBODY_CM2_PER_G_TO_KPC2_PER_SMU 0.00004639155
+/* 1 cm^2/g -> kpc^2 per structure mass */
+#define NBODY_CM2_PER_G_TO_KPC2_PER_SMU 4.6423e-5
 
 /* Negative codes can be nonfatal but useful return statuses.
    Positive can be different hard failures.
@@ -698,6 +690,9 @@ int destroyNBodyState(NBodyState* st);
  * pointers. Also used on a state just copied from a checkpoint, whose
  * pointers belong to the process that wrote it. */
 void nbFreeSidmState(NBodyState* st);
+
+/* Seed the SIDM generator from seed and NBODY_SIDM_STREAM_TAG. */
+void nbSidmSeed(NBodyState* st, uint32_t seed);
 int nbDetachSharedScene(NBodyState* st);
 void setLMCShiftArray(NBodyState* st, mwvector* shiftArray, size_t shiftSize);
 void setLMCPosVel(NBodyState* st, mwvector PosArray, mwvector VelArray);

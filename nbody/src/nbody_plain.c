@@ -396,10 +396,10 @@ NBodyStatus nbRunSystemPlain(const NBodyCtx* ctx, NBodyState* st, const NBodyFla
     HistogramParams hp;
     nbGetLikelihoodInfo(nbf, &hp, &method);
 
-    /* Fresh run: start dSFMT from the workunit seed. A resumed run keeps
-     * the generator position already stored in the state. */
+    /* Fresh run: start the SIDM stream from the workunit seed. A resumed run
+     * keeps the generator position already stored in the state. */
     if (st->step == 0)
-        dsfmt_init_gen_rand(&st->sidmPrng, nbf->seed);
+        nbSidmSeed(st, nbf->seed);
    
     if (ctx->LMC){
         //These values are set in nbody_orbit_integrator.c. In the event of a checkpoint, these values are already stored, so running this code would reset them to NULL pointers.

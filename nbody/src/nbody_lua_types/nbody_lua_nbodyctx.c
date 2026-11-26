@@ -33,6 +33,7 @@
 #include "nbody_lua_util.h"
 #include "nbody_potential.h"
 #include "nbody_density.h"
+#include "nbody_sidm_jeans.h"
 
 static const real pi __attribute__((unused)) = 3.1415926535;
 
@@ -192,6 +193,9 @@ static int createNBodyCtx(lua_State* luaSt)
             { "sidmDispersion",  LUA_TSTRING, NULL,      FALSE, &sidmDispersionName,    1 },
             { "sidmBeta",        LUA_TSTRING, NULL,      FALSE, &sidmBetaName,          1 },
             { "sidmVelDisp",     LUA_TNUMBER, NULL,      FALSE, &ctx.sidmVelDisp,       1 },
+            { "sidmJeansRmax",   LUA_TNUMBER, NULL,      FALSE, &ctx.sidmJeansRmax,     1 },
+            { "sidmJeansRows",   LUA_TNUMBER, UINT_TYPE, FALSE, &ctx.sidmJeansRows,     1 },
+            { "sidmJeansRays",   LUA_TNUMBER, UINT_TYPE, FALSE, &ctx.sidmJeansRays,     1 },
             END_MW_NAMED_ARG
         };
 
@@ -237,7 +241,23 @@ static int createNBodyCtx(lua_State* luaSt)
         {
             return luaL_error(luaSt, "sidmVelDisp (kpc/Gyr) must be positive when sidmDispersion is \"constant\"");
         }
-        /* Lua supplies the cross section in cm^2/g. The search uses kpc^2 per structure mass. */
+        /* The Jeans grid size matters only for "jeans"; the other paths ignore it. */
+        if (ctx.sidmDispersion == SidmDispersionJeans)
+        {
+            if (!(ctx.sidmJeansRmax > SIDM_JEANS_RMIN) || !isfinite(ctx.sidmJeansRmax))
+            {
+                return luaL_error(luaSt, "sidmJeansRmax (kpc) must be finite and greater than the grid's first radius, 0.1");
+            }
+            if (ctx.sidmJeansRows < 3)
+            {
+                return luaL_error(luaSt, "sidmJeansRows must be at least 3");
+            }
+            if (ctx.sidmJeansRays < 2)
+            {
+                return luaL_error(luaSt, "sidmJeansRays must be at least 2");
+            }
+        }
+        /* Convert cross section to simulation units */
         ctx.sidmCrossSection *= NBODY_CM2_PER_G_TO_KPC2_PER_SMU;
     }
 
@@ -399,6 +419,9 @@ static const Xet_reg_pre gettersNBodyCtx[] =
     { "sidmDispersion",  getSidmDispersion, offsetof(NBodyCtx, sidmDispersion)},
     { "sidmBeta",        getSidmBeta,   offsetof(NBodyCtx, sidmBeta)       },
     { "sidmVelDisp",     getNumber,     offsetof(NBodyCtx, sidmVelDisp)    },
+    { "sidmJeansRmax",   getNumber,     offsetof(NBodyCtx, sidmJeansRmax)  },
+    { "sidmJeansRows",   getUInt,       offsetof(NBodyCtx, sidmJeansRows)  },
+    { "sidmJeansRays",   getUInt,       offsetof(NBodyCtx, sidmJeansRays)  },
     { NULL, NULL, 0 }
 };
 
@@ -459,6 +482,9 @@ static const Xet_reg_pre settersNBodyCtx[] =
     { "sidmDispersion",  setSidmDispersion, offsetof(NBodyCtx, sidmDispersion)},
     { "sidmBeta",        setSidmBeta,   offsetof(NBodyCtx, sidmBeta)       },
     { "sidmVelDisp",     setNumber,     offsetof(NBodyCtx, sidmVelDisp)    },
+    { "sidmJeansRmax",   setNumber,     offsetof(NBodyCtx, sidmJeansRmax)  },
+    { "sidmJeansRows",   setUInt,       offsetof(NBodyCtx, sidmJeansRows)  },
+    { "sidmJeansRays",   setUInt,       offsetof(NBodyCtx, sidmJeansRays)  },
     { NULL, NULL, 0 }
 };
 

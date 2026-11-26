@@ -62,17 +62,22 @@ Step 0.  Ensure proper packages are installed
     (NCurses)    sudo apt-get install libncurses5-dev libncursesw5-dev
     (OpenSSL)    sudo apt-get install libssl-dev
     (macOS)      xcode-select --install
-                 python3 -m pip install --user "cmake<4"     # Homebrew's cmake is 4.x
-                 export PATH="$(python3 -m site --user-base)/bin:$PATH"
+                 brew install llvm cmake    # need cmake < 4; if brew is 4.x:
+                 # python3 -m pip install --user "cmake<4"
+                 # export PATH="$(python3 -m site --user-base)/bin:$PATH"
 
 macOS notes:
-- Build outside conda (`conda deactivate` until no env is active). Conda compiler
-  packages export CC/CXX/CFLAGS (`-isystem $CONDA_PREFIX/include`), which CMake
-  picks up and which may not compile against the current macOS SDK. Or run
-  `env -u CC -u CXX -u CFLAGS -u CXXFLAGS -u LDFLAGS ./build_client.sh`.
-- Apple clang has no OpenMP, so N-body builds single-threaded. For OpenMP use
-  Homebrew LLVM: `brew install llvm`, then
-  `CC=$(brew --prefix llvm)/bin/clang CXX=$(brew --prefix llvm)/bin/clang++ ./build_client.sh`.
+- Use Homebrew LLVM. Apple's Command Line Tools often ship an incomplete
+  libc++ (`fatal error: 'cmath' file not found`), and Apple clang has no OpenMP.
+  ```
+  conda deactivate   # leave conda entirely; its CC/CXX/CFLAGS break the SDK build
+  CC=$(brew --prefix llvm)/bin/clang \
+  CXX=$(brew --prefix llvm)/bin/clang++ \
+  ./build_client.sh
+  ```
+- If Apple clang must be used, reinstall the Command Line Tools first
+  (`sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install`).
+  That build is still single-threaded (no OpenMP).
 - Binaries target the build machine's macOS by default. To support older releases,
   set `MACOSX_DEPLOYMENT_TARGET=11.0` (10.7 or newer; N-body uses thread-local storage).
 

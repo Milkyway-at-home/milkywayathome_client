@@ -215,7 +215,10 @@ function sidmNBodyCtx(prng, dispersion)
       sidmCrossSection = 1000.0,
       sidmDispersion   = dispersion,
       sidmBeta         = prng:randomListItem({ "ludlow", "hansen-stadel", "zero" }),
-      sidmVelDisp      = prng:random(50.0, 200.0)
+      sidmVelDisp      = prng:random(50.0, 200.0),
+      sidmJeansRmax    = prng:random(100.0, 400.0),
+      sidmJeansRows    = prng:randomListItem({ 64, 128, 200 }),
+      sidmJeansRays    = prng:randomListItem({ 7, 16, 31 })
    }
 end
 

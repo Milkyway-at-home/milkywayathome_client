@@ -198,6 +198,14 @@ void nbFreeSidmState(NBodyState* st)
     st->sidmJeans = NULL;
 }
 
+/* The key {seed, tag} gives SIDM its own sequence from the run seed, so it
+ * never replays the numbers DSFMT.create(seed) used to build the bodies. */
+void nbSidmSeed(NBodyState* st, uint32_t seed)
+{
+    uint32_t key[2] = { seed, NBODY_SIDM_STREAM_TAG };
+    dsfmt_init_by_array(&st->sidmPrng, key, 2);
+}
+
 void setInitialNBodyState(NBodyState* st, const NBodyCtx* ctx, Body* bodies, int nbody)
 {
     static const NBodyTree emptyTree = EMPTY_TREE;
@@ -234,7 +242,7 @@ void setInitialNBodyState(NBodyState* st, const NBodyCtx* ctx, Body* bodies, int
     st->acctab = (mwvector*) mwCallocA(nbody, sizeof(mwvector));
 
     /* Never leave the SIDM generator unseeded. nbSetup reseeds with the run seed. */
-    dsfmt_init_gen_rand(&st->sidmPrng, NBODY_SIDM_DEFAULT_SEED);
+    nbSidmSeed(st, NBODY_SIDM_DEFAULT_SEED);
 }
 
 void setRandomLMCNBodyState(NBodyState* st, int nShift, dsfmt_t* dsfmtState)
@@ -845,6 +853,9 @@ int equalNBodyCtx(const NBodyCtx* ctx1, const NBodyCtx* ctx2)
         && feqWithNan(ctx1->sidmCrossSection, ctx2->sidmCrossSection)
         && ctx1->sidmDispersion == ctx2->sidmDispersion
         && ctx1->sidmBeta == ctx2->sidmBeta
-        && feqWithNan(ctx1->sidmVelDisp, ctx2->sidmVelDisp);
+        && feqWithNan(ctx1->sidmVelDisp, ctx2->sidmVelDisp)
+        && feqWithNan(ctx1->sidmJeansRmax, ctx2->sidmJeansRmax)
+        && ctx1->sidmJeansRows == ctx2->sidmJeansRows
+        && ctx1->sidmJeansRays == ctx2->sidmJeansRays;
 }
 
