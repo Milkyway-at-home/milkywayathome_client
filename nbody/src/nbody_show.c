@@ -521,6 +521,8 @@ char* showNBodyCtx(const NBodyCtx* ctx)
 {
     char* buf;
     char* potBuf;
+    char* eps2Buf = NULL;
+    size_t eps2Count = 0;
 
     if (!ctx)
         return NULL;
@@ -529,9 +531,33 @@ char* showNBodyCtx(const NBodyCtx* ctx)
     if (!potBuf)
         return NULL;
 
+    if (ctx->eps2 && ctx->eps2_size > 0)
+    {
+        size_t i, cap, pos = 0;
+        eps2Count = ctx->eps2_size * ctx->eps2_size;
+        cap = eps2Count * 32 + 4;
+        eps2Buf = (char*) mwMalloc(cap);
+        eps2Buf[pos++] = '{';
+        for (i = 0; i < eps2Count; ++i)
+        {
+            int n = snprintf(eps2Buf + pos, cap - pos, (i + 1 < eps2Count) ? "%f, " : "%f", ctx->eps2[i]);
+            if (n > 0 && (size_t) n < cap - pos)
+                pos += (size_t) n;
+        }
+        if (pos + 2 <= cap)
+        {
+            eps2Buf[pos++] = '}';
+            eps2Buf[pos] = '\0';
+        }
+        else
+        {
+            eps2Buf[cap - 1] = '\0';
+        }
+    }
+
     if (0 > asprintf(&buf,
                      "ctx = {\n"
-                     "  eps2            = {%f, %f, %f}\n"
+                     "  eps2            = %s\n"
                      "  theta           = %f\n"
                      "  timestep        = %f\n"
                      "  timeEvolve      = %f\n"
@@ -551,7 +577,7 @@ char* showNBodyCtx(const NBodyCtx* ctx)
                      "  potentialType   = %s\n"
                      "  pot = %s\n"
                      "};\n",
-                     ctx->eps2[0], ctx->eps2[1], ctx->eps2[2],
+                     eps2Buf ? eps2Buf : "{}",
                      ctx->theta,
                      ctx->timestep,
                      ctx->timeEvolve,
@@ -572,8 +598,12 @@ char* showNBodyCtx(const NBodyCtx* ctx)
                      potBuf
             ))
     {
+        free(eps2Buf);
+        free(potBuf);
         mw_fail("asprintf() failed\n");
     }
+
+    free(eps2Buf);
 
     free(potBuf);
 

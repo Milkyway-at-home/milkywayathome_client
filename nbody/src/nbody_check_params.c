@@ -292,15 +292,24 @@ static int hasAcceptableTheta(const NBodyCtx* ctx)
 static int hasAcceptableEps2(const NBodyCtx* ctx)
 {
     int rc = 0;
-    rc = mwCheckNormalPosNumEps(ctx->eps2[0]);
-    if (rc)
-        mw_printf("Got an absurd eps2 (%.15f)\n", ctx->eps2[0]);
-    rc = mwCheckNormalPosNumEps(ctx->eps2[1]);
-    if (rc)
-        mw_printf("Got an absurd eps2 (%.15f)\n", ctx->eps2[1]);
-    rc = mwCheckNormalPosNumEps(ctx->eps2[2]);
-    if (rc)
-        mw_printf("Got an absurd eps2 (%.15f)\n", ctx->eps2[2]);
+    size_t n, i;
+
+    if (!ctx->eps2 || ctx->eps2_size == 0)
+    {
+        mw_printf("Got missing or empty eps2 array\n");
+        return 1;
+    }
+
+    n = ctx->eps2_size * ctx->eps2_size;
+    for (i = 0; i < n; ++i)
+    {
+        int elem_rc = mwCheckNormalPosNumEps(ctx->eps2[i]);
+        if (elem_rc)
+        {
+            mw_printf("Got an absurd eps2[%u] (%.15f)\n", (unsigned int) i, ctx->eps2[i]);
+            rc = elem_rc;
+        }
+    }
 
     return rc;
 }

@@ -759,10 +759,24 @@ int equalHistogramParams(const HistogramParams* hp1, const HistogramParams* hp2)
 
 int equalNBodyCtx(const NBodyCtx* ctx1, const NBodyCtx* ctx2)
 {
-    return feqWithNan(ctx1->eps2[0], ctx2->eps2[0])
-        && feqWithNan(ctx1->eps2[1], ctx2->eps2[1])
-        && feqWithNan(ctx1->eps2[2], ctx2->eps2[2])
-        && feqWithNan(ctx1->theta, ctx2->theta)
+    size_t i, eps2Count;
+
+    if (ctx1->eps2_size != ctx2->eps2_size)
+        return FALSE;
+
+    eps2Count = ctx1->eps2_size * ctx1->eps2_size;
+    if (eps2Count > 0)
+    {
+        if (!ctx1->eps2 || !ctx2->eps2)
+            return FALSE;
+        for (i = 0; i < eps2Count; ++i)
+        {
+            if (!feqWithNan(ctx1->eps2[i], ctx2->eps2[i]))
+                return FALSE;
+        }
+    }
+
+    return feqWithNan(ctx1->theta, ctx2->theta)
         && feqWithNan(ctx1->timestep, ctx2->timestep)
         && feqWithNan(ctx1->timeEvolve, ctx2->timeEvolve)
         && feqWithNan(ctx1->timeBack, ctx2->timeBack)
