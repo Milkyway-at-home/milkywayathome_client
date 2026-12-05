@@ -62,22 +62,30 @@ typedef struct
  * walks mostly coincide: each node is loaded once for the whole group.
  *
  * Variants (group width):
+ *   none    scalar linear walk
+ *   sse4    x86-64 SSE4.1, 2 bodies in one __m128d
  *   avx2    x86-64, 4 bodies in one __m256d
  *   avx512  x86-64 AVX-512F+VL, 8 bodies in one __m512d
  *   asimd   AArch64 Advanced SIMD, 4 bodies in two float64x2_t
- *   none    scalar linear walk
  *
- * Kernels: nbody_grav_avx2.c, nbody_grav_avx512.c, nbody_grav_asimd.c;
+ * Kernels: nbody_grav_sse.c, nbody_grav_avx2.c, nbody_grav_avx512.c,
+ * nbody_grav_asimd.c;
  * selection: nbody_grav_simd.c. Chosen with --simd (nbSetCPUSimd); by
  * default the best one the build and CPU support. NBODY_CPU_SIMD (a
  * variant name, or 0 = none) is the default when --simd is not given. */
 #if DOUBLEPREC && defined(__GNUC__) && defined(__x86_64__)
+  #define NB_GRAV_SSE 1
   #define NB_GRAV_AVX2 1
   #define NB_GRAV_AVX512 1
 #else
+  #define NB_GRAV_SSE 0
   #define NB_GRAV_AVX2 0
   #define NB_GRAV_AVX512 0
 #endif
+
+/* Kernels keep a per-group table of the eps2 rows (eps2[k][lane]); with
+ * more particle types than this the scalar walk is used. */
+#define NB_EPS2_ROWS_MAX 16
 
 #if DOUBLEPREC && defined(__GNUC__) && defined(__aarch64__)
   #define NB_GRAV_ASIMD 1
@@ -92,6 +100,10 @@ typedef void (*NBGravGroupFn)(const NBodyCtx* ctx, NBodyState* st, const NBLinTr
 #if NB_GRAV_AVX2
 void nbGravityLinearAvx2(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t,
                          const int* self, int nl, mwvector* acc);     /* width 4 */
+#endif
+#if NB_GRAV_SSE
+void nbGravityLinearSse(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t,
+                        const int* self, int nl, mwvector* acc);      /* width 2 */
 #endif
 #if NB_GRAV_AVX512
 void nbGravityLinearAvx512(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t,

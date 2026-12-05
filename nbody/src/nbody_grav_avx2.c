@@ -49,7 +49,10 @@ void nbGravityLinearAvx2(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t
 
     double px[4], py[4], pz[4], ox[4], oy[4], oz[4];
     int si[4], pi[4], ps[4];
-    int l;
+    /* eps2Row[k][l] = eps2_array[k * eps2_size + pi[l]]; eps2_size is at
+     * most NB_EPS2_ROWS_MAX (nbMapForceBody uses the scalar walk otherwise) */
+    double eps2Row[NB_EPS2_ROWS_MAX][4] __attribute__((aligned(32)));
+    int l, k;
     for (l = 0; l < 4; ++l)
     {
         if (l < nl)
@@ -70,12 +73,16 @@ void nbGravityLinearAvx2(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t
             ps[l] = end;
         }
     }
+    for (k = 0; k < eps2_size; ++k)
+    {
+        for (l = 0; l < 4; ++l)
+            eps2Row[k][l] = eps2_array[k * eps2_size + pi[l]];
+    }
 
     const __m256d x0 = _mm256_loadu_pd(px);
     const __m256d y0 = _mm256_loadu_pd(py);
     const __m256d z0 = _mm256_loadu_pd(pz);
     const __m128i selfv = _mm_loadu_si128((const __m128i*) si);
-    const __m128i pidx = _mm_loadu_si128((const __m128i*) pi);
     __m128i posv = _mm_loadu_si128((const __m128i*) ps);
     __m256d ax = _mm256_setzero_pd();
     __m256d ay = _mm256_setzero_pd();
@@ -106,8 +113,7 @@ void nbGravityLinearAvx2(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t
             accI = act;
             selfSeen |= _mm_movemask_ps(_mm_castsi128_ps(_mm_and_si128(me, act)));
             addm = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm_andnot_si128(me, act)));
-            eps2 = _mm256_i32gather_pd(eps2_array,
-                                       _mm_add_epi32(_mm_set1_epi32(q->eps2Index * eps2_size), pidx), 8);
+            eps2 = _mm256_load_pd(eps2Row[q->eps2Index]);
         }
         else
         {
@@ -128,9 +134,9 @@ void nbGravityLinearAvx2(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t
             const __m256d phii = _mm256_div_pd(_mm256_set1_pd(q->mass), drab);
             const __m256d mor3 = _mm256_div_pd(phii, d);
 
-            ax = _mm256_blendv_pd(ax, _mm256_add_pd(ax, _mm256_mul_pd(mor3, dx)), addm);
-            ay = _mm256_blendv_pd(ay, _mm256_add_pd(ay, _mm256_mul_pd(mor3, dy)), addm);
-            az = _mm256_blendv_pd(az, _mm256_add_pd(az, _mm256_mul_pd(mor3, dz)), addm);
+            ax = _mm256_add_pd(ax, _mm256_and_pd(_mm256_mul_pd(mor3, dx), addm));
+            ay = _mm256_add_pd(ay, _mm256_and_pd(_mm256_mul_pd(mor3, dy), addm));
+            az = _mm256_add_pd(az, _mm256_and_pd(_mm256_mul_pd(mor3, dz), addm));
 
             if (useQuad && body < 0)
             {
@@ -153,19 +159,22 @@ void nbGravityLinearAvx2(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t
                 const __m256d phiQ = _mm256_div_pd(_mm256_mul_pd(_mm256_set1_pd(2.5),
                                                                  _mm256_mul_pd(dr5inv, drQdr)), d);
 
-                ax = _mm256_blendv_pd(ax, _mm256_sub_pd(_mm256_add_pd(ax, _mm256_mul_pd(phiQ, dx)),
-                                                        _mm256_mul_pd(dr5inv, Qx)), addm);
-                ay = _mm256_blendv_pd(ay, _mm256_sub_pd(_mm256_add_pd(ay, _mm256_mul_pd(phiQ, dy)),
-                                                        _mm256_mul_pd(dr5inv, Qy)), addm);
-                az = _mm256_blendv_pd(az, _mm256_sub_pd(_mm256_add_pd(az, _mm256_mul_pd(phiQ, dz)),
-                                                        _mm256_mul_pd(dr5inv, Qz)), addm);
+                /* (a + p) - r per lane; +0.0 and -(+0.0) on the others */
+                ax = _mm256_sub_pd(_mm256_add_pd(ax, _mm256_and_pd(_mm256_mul_pd(phiQ, dx), addm)),
+                                   _mm256_and_pd(_mm256_mul_pd(dr5inv, Qx), addm));
+                ay = _mm256_sub_pd(_mm256_add_pd(ay, _mm256_and_pd(_mm256_mul_pd(phiQ, dy), addm)),
+                                   _mm256_and_pd(_mm256_mul_pd(dr5inv, Qy), addm));
+                az = _mm256_sub_pd(_mm256_add_pd(az, _mm256_and_pd(_mm256_mul_pd(phiQ, dz), addm)),
+                                   _mm256_and_pd(_mm256_mul_pd(dr5inv, Qz), addm));
             }
         }
 
-        /* active lanes: accepted -> subtree end, opened -> first child */
+        /* active lanes: accepted -> subtree end, opened -> first child.
+         * accI is a subset of act, and posv == idx on act lanes. */
         {
-            const __m128i nextv = _mm_blendv_epi8(_mm_set1_epi32(idx + 1), _mm_set1_epi32(q->next), accI);
-            posv = _mm_blendv_epi8(posv, nextv, act);
+            const __m128i step = _mm_add_epi32(_mm_and_si128(accI, _mm_set1_epi32(q->next - idx - 1)),
+                                               _mm_set1_epi32(1));
+            posv = _mm_add_epi32(posv, _mm_and_si128(act, step));
         }
         idx = nbHMin4(posv);
     }

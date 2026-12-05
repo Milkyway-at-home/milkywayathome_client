@@ -27,8 +27,9 @@
 
 /* nbGravityLinear4 for AArch64 Advanced SIMD: 4 lanes as two float64x2_t
  * halves (h = 0: lanes 0-1, h = 1: lanes 2-3) sharing 32-bit lane state.
- * No gather: a leaf's softening values are loaded per lane. Blends are
- * bit selects (vbslq), so inactive lanes keep their accumulator. */
+ * A leaf's softening values come from a per-group table of the eps2 rows.
+ * Blends are bit selects (vbslq), so inactive lanes keep their
+ * accumulator. */
 static inline uint64x2_t nbNeonMask64(uint32x4_t m, int h)
 {
     /* 0 / 0xffffffff -> 0 / all ones, by sign extension */
@@ -51,7 +52,10 @@ void nbGravityLinearAsimd(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* 
     double px[4], py[4], pz[4], ox[4], oy[4], oz[4];
     int32_t si[4], pi[4], ps[4];
     uint32_t seen[4];
-    int l, h;
+    /* eps2Row[k][l] = eps2_array[k * eps2_size + pi[l]]; eps2_size is at
+     * most NB_EPS2_ROWS_MAX (nbMapForceBody uses the scalar walk otherwise) */
+    double eps2Row[NB_EPS2_ROWS_MAX][4] __attribute__((aligned(16)));
+    int l, h, k;
     for (l = 0; l < 4; ++l)
     {
         if (l < nl)
@@ -71,6 +75,11 @@ void nbGravityLinearAsimd(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* 
             pi[l] = 0;
             ps[l] = end;
         }
+    }
+    for (k = 0; k < eps2_size; ++k)
+    {
+        for (l = 0; l < 4; ++l)
+            eps2Row[k][l] = eps2_array[k * eps2_size + pi[l]];
     }
 
     float64x2_t x0[2], y0[2], z0[2], ax[2], ay[2], az[2];
@@ -109,16 +118,13 @@ void nbGravityLinearAsimd(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* 
         {
             const uint32x4_t me = vceqq_s32(selfv, vdupq_n_s32(body));
             const uint32x4_t add32 = vbicq_u32(act, me);   /* act & ~me */
-            const real* row = &eps2_array[q->eps2Index * eps2_size];
-            double e[4];
+            const double* row = eps2Row[q->eps2Index];
             accm = act;
             selfSeen = vorrq_u32(selfSeen, vandq_u32(me, act));
-            for (l = 0; l < 4; ++l)
-                e[l] = row[pi[l]];
             for (h = 0; h < 2; ++h)
             {
                 addm[h] = nbNeonMask64(add32, h);
-                eps2[h] = vld1q_f64(&e[2 * h]);
+                eps2[h] = vld1q_f64(&row[2 * h]);
             }
         }
         else

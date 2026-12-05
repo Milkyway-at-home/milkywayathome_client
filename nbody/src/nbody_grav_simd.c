@@ -31,12 +31,13 @@ typedef enum
     NB_SIMD_UNSET = -2,  /* not chosen yet */
     NB_SIMD_AUTO = -1,
     NB_SIMD_NONE = 0,
+    NB_SIMD_SSE,
     NB_SIMD_AVX2,
     NB_SIMD_AVX512,
     NB_SIMD_ASIMD
 } NBSimdKind;
 
-static const char* const nbSimdNames[] = { "none", "avx2", "avx512", "asimd" };
+static const char* const nbSimdNames[] = { "none", "sse4", "avx2", "avx512", "asimd" };
 
 static NBSimdKind nbSimdRequested = NB_SIMD_UNSET;   /* --simd */
 static NBSimdKind nbSimdActive = NB_SIMD_UNSET;      /* resolved */
@@ -50,6 +51,8 @@ static NBSimdKind nbSimdParse(const char* name)
         return NB_SIMD_NONE;
     if (!strcasecmp(name, "neon"))
         return NB_SIMD_ASIMD;
+    if (!strcasecmp(name, "sse") || !strcasecmp(name, "sse4.1"))
+        return NB_SIMD_SSE;
     for (i = 0; i < sizeof(nbSimdNames) / sizeof(nbSimdNames[0]); ++i)
     {
         if (!strcasecmp(name, nbSimdNames[i]))
@@ -64,6 +67,7 @@ static int nbSimdBuilt(NBSimdKind k)
     switch ((int) k)
     {
         case NB_SIMD_NONE:   return 1;
+        case NB_SIMD_SSE:    return NB_GRAV_SSE;
         case NB_SIMD_AVX2:   return NB_GRAV_AVX2;
         case NB_SIMD_AVX512: return NB_GRAV_AVX512;
         case NB_SIMD_ASIMD:  return NB_GRAV_ASIMD;
@@ -76,13 +80,18 @@ static int nbSimdSupported(NBSimdKind k)
 {
     if (!nbSimdBuilt(k))
         return 0;
-  #if NB_GRAV_AVX2 || NB_GRAV_AVX512
-    if (k == NB_SIMD_AVX2 || k == NB_SIMD_AVX512)
+  #if NB_GRAV_AVX2 || NB_GRAV_AVX512 || NB_GRAV_SSE
+    __builtin_cpu_init();
+    switch ((int) k)
     {
-        __builtin_cpu_init();
-        if (k == NB_SIMD_AVX2)
+        case NB_SIMD_SSE:
+            return __builtin_cpu_supports("sse4.1");
+        case NB_SIMD_AVX2:
             return __builtin_cpu_supports("avx2");
-        return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl");
+        case NB_SIMD_AVX512:
+            return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl");
+        default:
+            break;
     }
   #endif
     return 1;   /* none; asimd is baseline on AArch64 */
@@ -105,7 +114,7 @@ int nbSetCPUSimd(const char* name)
     const NBSimdKind k = nbSimdParse(name);
     if (k == NB_SIMD_UNSET)
     {
-        mw_printf("Unknown SIMD variant '%s' (use auto, none, avx2, avx512 or asimd)\n", name);
+        mw_printf("Unknown SIMD variant '%s' (use auto, none, sse4, avx2, avx512 or asimd)\n", name);
         return 1;
     }
     nbSimdRequested = k;
@@ -155,6 +164,11 @@ NBGravGroupFn nbGravGroupFn(int* width)
 {
     switch ((int) nbSimdResolve())
     {
+      #if NB_GRAV_SSE
+        case NB_SIMD_SSE:
+            *width = 2;
+            return nbGravityLinearSse;
+      #endif
       #if NB_GRAV_AVX2
         case NB_SIMD_AVX2:
             *width = 4;

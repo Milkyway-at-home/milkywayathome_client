@@ -374,7 +374,9 @@ static inline void nbMapForceBody(const NBodyCtx* ctx, NBodyState* st)
     if (lin)
     {
         int w = 1;
-        const NBGravGroupFn groupFn = nbGravGroupFn(&w);
+        NBGravGroupFn groupFn = nbGravGroupFn(&w);
+        if (ctx->eps2_size > NB_EPS2_ROWS_MAX)
+            groupFn = NULL;   /* the kernels keep the eps2 rows in a fixed table */
         if (groupFn)
         {
             const int ngroups = (nbody + w - 1) / w;

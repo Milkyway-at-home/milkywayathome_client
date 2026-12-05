@@ -366,7 +366,7 @@ static mwbool nbReadParameters(const int argc, const char* argv[], NBodyFlags* n
         {
             "simd", '\0',
             POPT_ARG_STRING, &nbf.simd,
-            0, "SIMD variant of the CPU force calculation: auto (default), none, avx2, avx512 or asimd", "VARIANT"
+            0, "SIMD variant of the CPU force calculation: auto (default), none, sse4, avx2, avx512 or asimd", "VARIANT"
         },
 
         {

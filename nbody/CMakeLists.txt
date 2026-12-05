@@ -126,6 +126,7 @@ set(nbody_lib_src ${NBODY_SRC_DIR}/nbody_chisq.c
                   ${NBODY_SRC_DIR}/nbody_grav_simd.c
                   ${NBODY_SRC_DIR}/nbody_grav_avx2.c
                   ${NBODY_SRC_DIR}/nbody_grav_avx512.c
+                  ${NBODY_SRC_DIR}/nbody_grav_sse.c
                   ${NBODY_SRC_DIR}/nbody_grav_asimd.c
                   ${NBODY_SRC_DIR}/nbody_io.c
                   ${NBODY_SRC_DIR}/nbody_curses.c

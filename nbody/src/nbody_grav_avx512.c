@@ -52,7 +52,10 @@ void nbGravityLinearAvx512(const NBodyCtx* ctx, NBodyState* st, const NBLinTree*
 
     double px[8], py[8], pz[8], ox[8], oy[8], oz[8];
     int si[8], pi[8], ps[8];
-    int l;
+    /* eps2Row[k][l] = eps2_array[k * eps2_size + pi[l]]; eps2_size is at
+     * most NB_EPS2_ROWS_MAX (nbMapForceBody uses the scalar walk otherwise) */
+    double eps2Row[NB_EPS2_ROWS_MAX][8] __attribute__((aligned(64)));
+    int l, k;
     for (l = 0; l < 8; ++l)
     {
         if (l < nl)
@@ -73,12 +76,16 @@ void nbGravityLinearAvx512(const NBodyCtx* ctx, NBodyState* st, const NBLinTree*
             ps[l] = end;
         }
     }
+    for (k = 0; k < eps2_size; ++k)
+    {
+        for (l = 0; l < 8; ++l)
+            eps2Row[k][l] = eps2_array[k * eps2_size + pi[l]];
+    }
 
     const __m512d x0 = _mm512_loadu_pd(px);
     const __m512d y0 = _mm512_loadu_pd(py);
     const __m512d z0 = _mm512_loadu_pd(pz);
     const __m256i selfv = _mm256_loadu_si256((const __m256i*) si);
-    const __m256i pidx = _mm256_loadu_si256((const __m256i*) pi);
     __m256i posv = _mm256_loadu_si256((const __m256i*) ps);
     __m512d ax = _mm512_setzero_pd();
     __m512d ay = _mm512_setzero_pd();
@@ -108,9 +115,7 @@ void nbGravityLinearAvx512(const NBodyCtx* ctx, NBodyState* st, const NBLinTree*
             accm = act;
             selfSeen |= (__mmask8) (me & act);
             addm = (__mmask8) (act & ~me);
-            eps2 = _mm512_mask_i32gather_pd(_mm512_setzero_pd(), addm,
-                                            _mm256_add_epi32(_mm256_set1_epi32(q->eps2Index * eps2_size), pidx),
-                                            eps2_array, 8);
+            eps2 = _mm512_load_pd(eps2Row[q->eps2Index]);
         }
         else
         {
