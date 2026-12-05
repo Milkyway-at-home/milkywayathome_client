@@ -69,11 +69,33 @@ real ODE2ndOrderSolver(real xEval, int stepsPerx, real yInit, real yPrimeInit, O
 /* Returns ln(Gamma(z)) via the Lanczos approximation (NR 3rd ed). */
 real gammln(const real z) 
 {
-    /* exact memo: gammln is pure and phase-1 calls it millions of times
-     * with only a couple of distinct arguments (delta+2, delta+3). */
-    static __thread real gammln_last_z = -1.0e308;
-    static __thread real gammln_last_v = 0.0;
-    if (z == gammln_last_z) return gammln_last_v;
+    /* Exact 2-entry memo: gammln is pure and dwarf setup alternates between
+     * (delta + 3) and (delta + 2) millions of times inside nfw_pot/cored_pot. */
+  #ifdef _OPENMP
+    #if defined(_MSC_VER)
+      static __declspec(thread) int  g_valid0 = 0, g_valid1 = 0;
+      static __declspec(thread) real g_z0 = 0.0, g_v0 = 0.0;
+      static __declspec(thread) real g_z1 = 0.0, g_v1 = 0.0;
+    #else
+      static __thread int  g_valid0 = 0, g_valid1 = 0;
+      static __thread real g_z0 = 0.0, g_v0 = 0.0;
+      static __thread real g_z1 = 0.0, g_v1 = 0.0;
+    #endif
+  #else
+    static int  g_valid0 = 0, g_valid1 = 0;
+    static real g_z0 = 0.0, g_v0 = 0.0;
+    static real g_z1 = 0.0, g_v1 = 0.0;
+  #endif
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
+    if (g_valid0 && z == g_z0) return g_v0;
+    if (g_valid1 && z == g_z1) return g_v1;
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
     //Alogrithm for the calculation of the Lanczos Approx of the complete Gamma function 
     //as implemented in Numerical Recipes 3rd ed, 2007.
     real g = 4.7421875; //g parameter for the gamma function
@@ -97,7 +119,14 @@ real gammln(const real z)
         
     //sqrt(2 * pi) = 2.5066282746310005
     tmp += mw_log(2.5066282746310005 * A_g / x);//returns the log of the gamma function
-    
+
+    g_valid1 = g_valid0;
+    g_z1 = g_z0;
+    g_v1 = g_v0;
+    g_valid0 = 1;
+    g_z0 = z;
+    g_v0 = tmp;
+
     return tmp;
 }
 
