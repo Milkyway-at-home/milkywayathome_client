@@ -123,6 +123,10 @@ set(NBODY_SRC_DIR "${PROJECT_SOURCE_DIR}/src/")
 set(NBODY_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/include/")
 set(nbody_lib_src ${NBODY_SRC_DIR}/nbody_chisq.c
                   ${NBODY_SRC_DIR}/nbody_grav.c
+                  ${NBODY_SRC_DIR}/nbody_grav_simd.c
+                  ${NBODY_SRC_DIR}/nbody_grav_avx2.c
+                  ${NBODY_SRC_DIR}/nbody_grav_avx512.c
+                  ${NBODY_SRC_DIR}/nbody_grav_asimd.c
                   ${NBODY_SRC_DIR}/nbody_io.c
                   ${NBODY_SRC_DIR}/nbody_curses.c
                   ${NBODY_SRC_DIR}/nbody_types.c
@@ -162,6 +166,7 @@ set(nbody_lib_src ${NBODY_SRC_DIR}/nbody_chisq.c
 
 set(nbody_lib_headers ${NBODY_INCLUDE_DIR}/nbody_chisq.h
                       ${NBODY_INCLUDE_DIR}/nbody_grav.h
+                      ${NBODY_INCLUDE_DIR}/nbody_grav_simd.h
                       ${NBODY_INCLUDE_DIR}/nbody_config.h.in
                       ${NBODY_INCLUDE_DIR}/nbody_io.h
                       ${NBODY_INCLUDE_DIR}/nbody_curses.h

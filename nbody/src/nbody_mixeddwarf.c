@@ -37,6 +37,9 @@ their copyright to their programs which execute similar algorithms.
 #include "nbody_io.h"
 #include "nbody_math_funcs.h"
 #include "nbody_king_model.h"
+#ifdef _OPENMP
+  #include <omp.h>
+#endif
 
 /*Note: minusfivehalves(x) raises to x^-5/2 power and minushalf(x) is x^-1/2*/
 
@@ -242,19 +245,29 @@ static real fun(real ri, const Dwarf* comp1, const Dwarf* comp2, real energy, mw
     real second_deriv_density = 0.0;
     real denominator = 0.0; /*the demoninator of the distribution function: 1/sqrt(E-Psi)*/
 
-    // Potential derivatives must be calculated with both components combined since the velocity is dependent on the total potential of the dwarf
-    real first_deriv_psi  = first_derivative(get_potential, ri, comp1) + first_derivative(get_potential, ri, comp2);
+    /* Both derivatives of a function probe the same five radii, and the
+     * potential at ri (denominator) is one of them: evaluate each probe
+     * once (15 profile evaluations instead of 29-32) and combine with the
+     * unchanged stencil formulas. Bit-identical: pure functions, same
+     * arguments (see derivative_stencil). */
+    real pot1[5], pot2[5], den[5];
+    const int centered = derivative_stencil(get_potential, ri, comp1, pot1);
+    (void) derivative_stencil(get_potential, ri, comp2, pot2);
 
-    real second_deriv_psi = second_derivative(get_potential, ri, comp1) + second_derivative(get_potential, ri, comp2);
+    // Potential derivatives must be calculated with both components combined since the velocity is dependent on the total potential of the dwarf
+    real first_deriv_psi  = first_derivative_from(pot1, centered) + first_derivative_from(pot2, centered);
+
+    real second_deriv_psi = second_derivative_from(pot1, centered) + second_derivative_from(pot2, centered);
 
     // Density derivatives must be calculated for each component so that baryons are not assigned dark matter velocities and vice versa
-    if (!isDark) {
-        first_deriv_density  = first_derivative(get_density,   ri, comp1);
-        second_deriv_density = second_derivative(get_density,   ri, comp1);
-    } else {
-        first_deriv_density  = first_derivative(get_density,   ri, comp2);
-        second_deriv_density = second_derivative(get_density,   ri, comp2);
-    }
+    (void) derivative_stencil(get_density, ri, isDark ? comp2 : comp1, den);
+    first_deriv_density  = first_derivative_from(den, centered);
+    second_deriv_density = second_derivative_from(den, centered);
+
+    /* potential(ri, comp1, comp2) = get_potential(comp1, ri) + get_potential(comp2, ri):
+     * the probe at x itself (centered f[2], forward f[0]) */
+    const int at_ri = centered ? 2 : 0;
+    const real potential_ri = pot1[at_ri] + pot2[at_ri];
 
     /*
     * Instead of calculating the second derivative of density with respect to -pot directly,
@@ -280,7 +293,7 @@ static real fun(real ri, const Dwarf* comp1, const Dwarf* comp2, real energy, mw
 
     /*second derivative of density with respect to -potential (psi) */
     real dsqden_dpsisq = second_deriv_density * inv(first_deriv_psi) - first_deriv_density * second_deriv_psi * inv(sqr(first_deriv_psi));
-    real diff = mw_fabs(energy - potential(ri, comp1, comp2));
+    real diff = mw_fabs(energy - potential_ri);
 
     /*we don't want to have a 0 in the demon*/
 #pragma GCC diagnostic push
@@ -337,29 +350,20 @@ static inline real find_upperlimit_r(const Dwarf* comp1, const Dwarf* comp2, rea
     return mw_fabs(upperlimit_r);
 }
 
-static real dist_fun(real v, real r, const Dwarf* comp1, const Dwarf* comp2, mwbool isDark)
+/* dist_fun's integration limits for a given energy (non-King models),
+ * split out so dist_fun and the batched path (dist_fun_batch) share the
+ * exact same arithmetic. */
+static void dist_fun_limits(real energy, real r, const Dwarf* comp1, const Dwarf* comp2,
+                            real* lowerOut, real* upperOut)
 {
-    /*This returns the value of the distribution function*/
-
-    //-------------------------------
-    real mass_l   = comp1->mass; //comp1[0]; /*mass of the light component*/
-    real mass_d   = comp2->mass; //comp2[0]; /*mass of the dark component*/
-    real rscale_l = comp1->scaleLength; //comp1[1]; /*scale radius of the light component*/
-    real rscale_d = comp2->scaleLength; //comp2[1]; /*scale radius of the dark component*/
-    //-------------------------------
-
-
-    real distribution_function = 0.0;
-//     real cons = inv( (mw_sqrt(8.0) * sqr(M_PI)) );
-    const real cons = 0.03582244801567226;
-    real energy = 0.0;
+    real mass_l   = comp1->mass; /*mass of the light component*/
+    real mass_d   = comp2->mass; /*mass of the dark component*/
+    real rscale_l = comp1->scaleLength; /*scale radius of the light component*/
+    real rscale_d = comp2->scaleLength; /*scale radius of the dark component*/
     real upperlimit_r = 0.0;
     real lowerlimit_r = 0.0;
     int counter = 0;
     real search_range = 0.0;
-
-    /*energy as defined in binney*/
-    energy = potential(r, comp1, comp2) - 0.5 * v * v;
 
     /*this starting point is 20 times where the dark matter component is equal to the energy, since the dark matter dominates unless there is no dark matter component*/
 #pragma GCC diagnostic push
@@ -383,7 +387,7 @@ static real dist_fun(real v, real r, const Dwarf* comp1, const Dwarf* comp2, mwb
      * psi(r1) > energy and psi(r2) < energy
      */
 
-    if (comp1->type != King && comp2->type != King) {
+    {
         while(potential(search_range, comp1, comp2) > energy)
         {
             search_range = 100.0 * search_range;
@@ -399,7 +403,27 @@ static real dist_fun(real v, real r, const Dwarf* comp1, const Dwarf* comp2, mwb
         * then 5 times it is already where the integrand is close to 0 since it goes to 0 quickly.
         */
         lowerlimit_r = 10.0 * (upperlimit_r);
+    }
+    *lowerOut = lowerlimit_r;
+    *upperOut = upperlimit_r;
+}
 
+static real dist_fun(real v, real r, const Dwarf* comp1, const Dwarf* comp2, mwbool isDark)
+{
+    /*This returns the value of the distribution function*/
+
+    real distribution_function = 0.0;
+//     real cons = inv( (mw_sqrt(8.0) * sqr(M_PI)) );
+    const real cons = 0.03582244801567226;
+    real energy = 0.0;
+    real upperlimit_r = 0.0;
+    real lowerlimit_r = 0.0;
+
+    /*energy as defined in binney*/
+    energy = potential(r, comp1, comp2) - 0.5 * v * v;
+
+    if (comp1->type != King && comp2->type != King) {
+        dist_fun_limits(energy, r, comp1, comp2, &lowerlimit_r, &upperlimit_r);
         /*This calls guassian quad to integrate the function for a given energy*/
         distribution_function = v * v * cons * gauss_quad(fun, lowerlimit_r, upperlimit_r, comp1, comp2, energy, isDark);
     } else {
@@ -419,6 +443,436 @@ static real dist_fun(real v, real r, const Dwarf* comp1, const Dwarf* comp2, mwb
         distribution_function = v * v * king_df;
     }
     return distribution_function;
+}
+
+/* ===== Phase-1 batching =====
+ *
+ * Each body needs ~14 dist_fun integrals: ~13 from the golden-section
+ * max_finder and ~1.5 from the rejection loop. They run one after the
+ * other, and each is small (~330 integrand nodes):
+ * Batching gives both a few large units of work per body instead.
+ *
+ *  - Golden section: each iteration's next probe is one of two points
+ *    that are known BEFORE the comparison that picks between them, so
+ *    the probes of the next few iterations (both branches) can be
+ *    evaluated in one batch. Better still, the path is predicted from
+ *    the previous body with a similar r (p1Pred), so a batch holds the
+ *    predicted path plus each level's other branch: usually the whole
+ *    search in one call. The search itself then runs exactly as
+ *    max_finder does, reading values from a cache.
+ *  - Rejection loop: candidate velocities depend only on the PRNG, not
+ *    on dist_max, so a copy of the PRNG state predicts the next few
+ *    candidates. They are evaluated speculatively (in the first
+ *    golden-section batch); the real loop then draws from the real
+ *    state, so the PRNG sequence is untouched.
+ * dist_fun is a pure function of (v, r), so a cached value is exactly
+ * what a direct call would return. */
+
+static const real P1_DF_CONS = 0.03582244801567226;   /* dist_fun's cons */
+
+/* Batching mode. */
+enum { P1_BATCH_OFF = 0, P1_BATCH_CPU = 1 };
+
+/* Batching mode for this model pair (King has no dist_fun_limits path). */
+static int p1BatchMode(const Dwarf* comp1, const Dwarf* comp2)
+{
+    if (comp1->type == King || comp2->type == King)
+        return P1_BATCH_OFF;
+#ifdef _OPENMP
+    {
+        static int cpuBatch = -1;
+        if (cpuBatch < 0)
+        {
+            const char* e = getenv("NBODY_P1_CPU_BATCH");
+            cpuBatch = e ? atoi(e) : 1;
+        }
+        /* one thread: speculation would only add work */
+        if (cpuBatch && omp_get_max_threads() > 1)
+            return P1_BATCH_CPU;
+    }
+#endif
+    return P1_BATCH_OFF;
+}
+
+/* Speculation shape
+ *   NBODY_P1_SPEC_DEPTH0    full-tree depth of the first batch when no
+ *                           path prediction exists yet
+ *   NBODY_P1_SPEC_DEPTH     full-tree depth after a misprediction
+ *   NBODY_P1_SPEC_CAND      rejection candidates per batch
+ *   NBODY_P1_SPEC_SIBLINGS  0: predicted path only, 1: also each
+ *                           level's other branch
+ *   NBODY_P1_PREDICT=0      disable path prediction (always full trees)
+ *   NBODY_P1_CPU_BATCH=0    CPU: no batching (per-integral OpenMP) */
+static int p1SpecMode = -1;
+static int p1SpecDepth0 = -1;
+static int p1SpecDepth = -1;
+static int p1SpecCand  = -1;
+static int p1SpecSiblings = -1;
+
+static int p1EnvInt(const char* name, int def, int lo, int hi)
+{
+    const char* e = getenv(name);
+    int v = e ? atoi(e) : def;
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static void p1SpecInit(int mode)
+{
+    if (p1SpecMode == mode) return;
+    p1SpecMode = mode;
+    p1SpecDepth0   = p1EnvInt("NBODY_P1_SPEC_DEPTH0",   2, 0, 8);
+    p1SpecDepth    = p1EnvInt("NBODY_P1_SPEC_DEPTH",    2, 1, 8);
+    p1SpecCand     = p1EnvInt("NBODY_P1_SPEC_CAND",     2, 1, 64);
+    p1SpecSiblings = p1EnvInt("NBODY_P1_SPEC_SIBLINGS", 0, 0, 1);
+}
+
+/* out[j] = dist_fun(vs[j], r, ...). Non-King models only. */
+static void dist_fun_batch(const real* vs, int m, real r, const Dwarf* comp1, const Dwarf* comp2,
+                           mwbool isDark, real* out)
+{
+    real* en    = (real*) mwMalloc((size_t) m * 3 * sizeof(real));
+    real* lo    = en + m;
+    real* hi    = en + 2 * m;
+    real** nx   = (real**) mwMalloc((size_t) m * sizeof(real*));
+    int* nIter  = (int*) mwMalloc((size_t) m * sizeof(int));
+    int* off    = (int*) mwMalloc((size_t) (m + 1) * sizeof(int));
+    int j;
+
+    /* setup per integral (root finding etc.); independent and pure */
+  #pragma omp parallel for schedule(dynamic, 1)
+    for (j = 0; j < m; ++j)
+    {
+        en[j] = potential(r, comp1, comp2) - 0.5 * vs[j] * vs[j];
+        dist_fun_limits(en[j], r, comp1, comp2, &lo[j], &hi[j]);
+        nIter[j] = 0;
+        nx[j] = gauss_quad_nodes(lo[j], hi[j], &nIter[j]);
+        if (!nx[j]) nIter[j] = 0;
+    }
+
+    off[0] = 0;
+    for (j = 0; j < m; ++j)
+        off[j + 1] = off[j] + 3 * nIter[j];
+    const int total = off[m];
+
+    double* xs = (double*) mwMalloc((size_t) (total > 0 ? total : 1) * 3 * sizeof(double));
+    double* es = xs + total;
+    double* fv = xs + 2 * total;
+    for (j = 0; j < m; ++j)
+    {
+        for (int gi = 0; gi < 3 * nIter[j]; ++gi)
+        {
+            xs[off[j] + gi] = nx[j][4*(gi/3) + (gi%3)];
+            es[off[j] + gi] = en[j];
+        }
+    }
+
+    int gi;
+  #pragma omp parallel for schedule(static)
+    for (gi = 0; gi < total; ++gi)
+        fv[gi] = fun(xs[gi], comp1, comp2, es[gi], isDark);
+
+    for (j = 0; j < m; ++j)
+    {
+        /* gauss_quad returns 0.0 when its node buffer can't be allocated */
+        real gq = nx[j] ? gauss_quad_sum(nx[j], nIter[j], fv + off[j], lo[j], hi[j]) : 0.0;
+        out[j] = vs[j] * vs[j] * P1_DF_CONS * gq;
+        free(nx[j]);
+    }
+
+    free(xs);
+    free(off);
+    free(nIter);
+    free(nx);
+    free(en);
+}
+
+/* dist_fun values for the current r, keyed by the exact bits of v */
+typedef struct
+{
+    real* v;
+    real* d;
+    int n, cap;
+} P1Cache;
+
+static int p1CacheFind(const P1Cache* c, real v, real* d)
+{
+    for (int i = c->n - 1; i >= 0; --i)
+    {
+        if (memcmp(&c->v[i], &v, sizeof(real)) == 0)
+        {
+            *d = c->d[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Evaluate the not-yet-cached entries of vs[0..m) in one batch. */
+static void p1CacheFill(P1Cache* c, const real* vs, int m, real r,
+                        const Dwarf* comp1, const Dwarf* comp2, mwbool isDark)
+{
+    real* todo = (real*) mwMalloc((size_t) m * 2 * sizeof(real));
+    real* res = todo + m;
+    int k = 0;
+    for (int i = 0; i < m; ++i)
+    {
+        real d;
+        int dup = p1CacheFind(c, vs[i], &d);
+        for (int t = 0; t < k && !dup; ++t)
+            dup = (memcmp(&todo[t], &vs[i], sizeof(real)) == 0);
+        if (!dup)
+            todo[k++] = vs[i];
+    }
+    if (k > 0)
+    {
+        dist_fun_batch(todo, k, r, comp1, comp2, isDark, res);
+        if (c->n + k > c->cap)
+        {
+            c->cap = 2 * (c->n + k) + 64;
+            c->v = (real*) mwRealloc(c->v, (size_t) c->cap * sizeof(real));
+            c->d = (real*) mwRealloc(c->d, (size_t) c->cap * sizeof(real));
+        }
+        for (int i = 0; i < k; ++i)
+        {
+            c->v[c->n] = todo[i];
+            c->d[c->n] = res[i];
+            ++c->n;
+        }
+    }
+    free(todo);
+}
+
+static real p1CacheGet(P1Cache* c, real v, real r, const Dwarf* comp1, const Dwarf* comp2, mwbool isDark)
+{
+    real d;
+    if (p1CacheFind(c, v, &d))
+        return d;
+    p1CacheFill(c, &v, 1, r, comp1, comp2, isDark);
+    if (p1CacheFind(c, v, &d))
+        return d;
+    return dist_fun(v, r, comp1, comp2, isDark);   /* not reached */
+}
+
+/* Growable list of speculative probe velocities. */
+typedef struct
+{
+    real* v;
+    int n, cap;
+} P1List;
+
+static void p1ListPush(P1List* l, real v)
+{
+    if (l->n == l->cap)
+    {
+        l->cap = 2 * l->cap + 32;
+        l->v = (real*) mwRealloc(l->v, (size_t) l->cap * sizeof(real));
+    }
+    l->v[l->n++] = v;
+}
+
+/* Golden-section state, stepped with max_finder's exact expressions. */
+typedef struct
+{
+    real x0, x1, x2, x3;
+    int counter;
+} P1Golden;
+
+static const real P1_RATIO = 0.61803399;
+static const real P1_RATIO_COMPLEMENT = 1.0 - 0.61803399;
+
+static int p1GoldenContinue(const P1Golden* s, real tolerance)
+{
+    return mw_fabs(s->x3 - s->x0) > (tolerance * (mw_fabs(s->x1) + mw_fabs(s->x2)));
+}
+
+/* branch taken when profile_x2 < profile_x1; next probe is x2 */
+static void p1GoldenStepA(P1Golden* s)
+{
+    s->x0 = s->x1;
+    s->x1 = s->x2;
+    s->x2 = P1_RATIO * s->x2 + P1_RATIO_COMPLEMENT * s->x3;
+}
+
+/* the other branch; next probe is x1 */
+static void p1GoldenStepB(P1Golden* s)
+{
+    s->x3 = s->x2;
+    s->x2 = s->x1;
+    s->x1 = P1_RATIO * s->x1 + P1_RATIO_COMPLEMENT * s->x0;
+}
+
+/* Push the probes of the next `depth` iterations from state s, both
+ * branches, pruned where the loop would stop. */
+static void p1GoldenSpeculate(P1Golden s, int depth, int limit, real tolerance, P1List* out)
+{
+    if (depth <= 0 || s.counter > limit || !p1GoldenContinue(&s, tolerance))
+        return;
+    P1Golden a = s, b = s;
+    a.counter = b.counter = s.counter + 1;
+    p1GoldenStepA(&a);
+    p1ListPush(out, a.x2);
+    p1GoldenSpeculate(a, depth - 1, limit, tolerance, out);
+    p1GoldenStepB(&b);
+    p1ListPush(out, b.x1);
+    p1GoldenSpeculate(b, depth - 1, limit, tolerance, out);
+}
+
+/* Golden-section path prediction. The whole search is a deterministic
+ * function of (r, isDark), and bodies with nearby r take nearly the same
+ * branches; they differ only where two probes are close to a tie. The
+ * branch bits of the last search in each log(r) bucket predict the next
+ * one. This only chooses WHICH points get evaluated speculatively; every
+ * value the search uses is a real dist_fun evaluation. */
+#define P1_PRED_BUCKETS 4096
+typedef struct
+{
+    unsigned short bits;   /* bit i: iteration i+1 took the "A" branch */
+    unsigned char len;     /* iterations recorded, 0 = empty */
+} P1Pred;
+static P1Pred p1Pred[2][P1_PRED_BUCKETS];
+static int p1PredictOn = -1;
+
+static int p1PredBucket(real r)
+{
+    double l = log((double) r);
+    if (!(l > -12.0)) return 0;   /* also catches NaN */
+    int b = (int) ((l + 12.0) * (P1_PRED_BUCKETS / 18.0));
+    return b < P1_PRED_BUCKETS ? b : P1_PRED_BUCKETS - 1;
+}
+
+static const P1Pred* p1PredLookup(real r, mwbool isDark)
+{
+    const P1Pred* t = p1Pred[isDark ? 1 : 0];
+    const int b = p1PredBucket(r);
+    for (int d = 0; d < 16; ++d)
+    {
+        if (b - d >= 0 && t[b - d].len) return &t[b - d];
+        if (b + d < P1_PRED_BUCKETS && t[b + d].len) return &t[b + d];
+    }
+    return NULL;
+}
+
+/* Push the probes along the predicted path plus (p1SpecSiblings), at
+ * every level, the probe of the other branch, so one misprediction still
+ * finds its point in the cache. 2 points per iteration instead of
+ * 2^depth; 1 without siblings. */
+static void p1GoldenSpeculatePath(P1Golden s, const P1Pred* pred, int limit, real tolerance, P1List* out)
+{
+    while (s.counter <= limit && p1GoldenContinue(&s, tolerance))
+    {
+        const int i = s.counter;   /* iteration about to run, 0-based */
+        P1Golden a = s, b = s;
+        a.counter = b.counter = s.counter + 1;
+        p1GoldenStepA(&a);
+        p1GoldenStepB(&b);
+        const int takeA = (i < pred->len) && ((pred->bits >> i) & 1);
+        if (p1SpecSiblings || i >= pred->len)
+        {
+            p1ListPush(out, a.x2);
+            p1ListPush(out, b.x1);
+        }
+        else
+        {
+            p1ListPush(out, takeA ? a.x2 : b.x1);
+        }
+        if (i >= pred->len)
+            break;
+        s = takeA ? a : b;
+    }
+}
+
+/* max_finder(dist_fun, r, ..., a, b, c, limit, tolerance), same result,
+ * with speculative batched evaluation. `extra` (rejection candidates)
+ * rides along in the first batch. */
+static real p1MaxFinderDist(P1Cache* cache, real r, const Dwarf* comp1, const Dwarf* comp2, mwbool isDark,
+                            real a, real b, real c, int limit, real tolerance,
+                            const real* extra, int nExtra)
+{
+    P1Golden s;
+    P1List spec = { NULL, 0, 0 };
+    s.counter = 0;
+    s.x0 = a;
+    s.x3 = c;
+    if (mw_fabs(b - c) > mw_fabs(b - a))
+    {
+        s.x1 = b;
+        s.x2 = b + (P1_RATIO_COMPLEMENT * (c - b));
+    }
+    else
+    {
+        s.x2 = b;
+        s.x1 = b - (P1_RATIO_COMPLEMENT * (b - a));
+    }
+
+    if (p1PredictOn < 0)
+    {
+        const char* e = getenv("NBODY_P1_PREDICT");
+        p1PredictOn = e ? atoi(e) : 1;
+    }
+    const P1Pred* pred = p1PredictOn ? p1PredLookup(r, isDark) : NULL;
+    unsigned int bits = 0;
+
+    p1ListPush(&spec, s.x1);
+    p1ListPush(&spec, s.x2);
+    if (pred)
+        p1GoldenSpeculatePath(s, pred, limit, tolerance, &spec);
+    else
+        p1GoldenSpeculate(s, p1SpecDepth0, limit, tolerance, &spec);
+    for (int i = 0; i < nExtra; ++i)
+        p1ListPush(&spec, extra[i]);
+    p1CacheFill(cache, spec.v, spec.n, r, comp1, comp2, isDark);
+
+    real profile_x1 = -p1CacheGet(cache, s.x1, r, comp1, comp2, isDark);
+    real profile_x2 = -p1CacheGet(cache, s.x2, r, comp1, comp2, isDark);
+
+    while (p1GoldenContinue(&s, tolerance))
+    {
+        s.counter++;
+        const int takeA = (profile_x2 < profile_x1);
+        if (takeA && s.counter <= 16)
+            bits |= 1u << (s.counter - 1);
+        real probe, d;
+        if (takeA)
+        {
+            p1GoldenStepA(&s);
+            profile_x1 = profile_x2;
+            probe = s.x2;
+        }
+        else
+        {
+            p1GoldenStepB(&s);
+            profile_x2 = profile_x1;
+            probe = s.x1;
+        }
+        if (!p1CacheFind(cache, probe, &d))
+        {
+            /* past the speculated tree: this probe plus the next levels */
+            spec.n = 0;
+            p1ListPush(&spec, probe);
+            p1GoldenSpeculate(s, p1SpecDepth - 1, limit, tolerance, &spec);
+            p1CacheFill(cache, spec.v, spec.n, r, comp1, comp2, isDark);
+            d = p1CacheGet(cache, probe, r, comp1, comp2, isDark);
+        }
+        if (takeA)
+            profile_x2 = -d;
+        else
+            profile_x1 = -d;
+
+        if (s.counter > limit)
+            break;
+    }
+    free(spec.v);
+
+    {
+        P1Pred* slot = &p1Pred[isDark ? 1 : 0][p1PredBucket(r)];
+        slot->bits = (unsigned short) bits;
+        slot->len = (unsigned char) (s.counter < 16 ? s.counter : 16);
+    }
+
+    if (profile_x1 < profile_x2)
+        return (-profile_x1);
+    else
+        return (-profile_x2);
 }
 
 /*      SAMPLING FUNCTIONS      */
@@ -483,6 +937,67 @@ static inline real vel_mag(real r, const Dwarf* comp1, const Dwarf* comp2, mwboo
         potential_offset = -(comp2->mass)/(comp2->r_t);
     }
     v_esc = 0.99 * mw_sqrt( mw_fabs(2.0 * (potential( r, comp1, comp2) + potential_offset)) );
+
+    const int batchMode = p1BatchMode(comp1, comp2);
+    if (batchMode != P1_BATCH_OFF)
+    {
+        /* Same samples as the loop below, batched (see "Phase-1
+         * batching" above). */
+        p1SpecInit(batchMode);
+        P1Cache cache = { NULL, NULL, 0, 0 };
+        real* cand = (real*) mwMalloc((size_t) p1SpecCand * sizeof(real));
+        dsfmt_t* peek = (dsfmt_t*) mwMallocA(sizeof(dsfmt_t));
+        int k;
+
+        /* the first p1SpecCand rejection candidates, from a PRNG copy */
+        *peek = *dsfmtState;
+        for (k = 0; k < p1SpecCand; ++k)
+        {
+            cand[k] = (real)mwXrandom(peek, 0.0, 1.0) * v_esc;
+            (void) mwXrandom(peek, 0.0, 1.0);
+        }
+
+        real dist_max = p1MaxFinderDist(&cache, r, comp1, comp2, isDark, 0.0, 0.5 * v_esc, v_esc, 10, 1.0e-2,
+                                         cand, p1SpecCand);
+        while(1)
+        {
+            v = (real)mwXrandom(dsfmtState, 0.0, 1.0) * v_esc;
+            u = (real)mwXrandom(dsfmtState, 0.0, 1.0);
+            if (!p1CacheFind(&cache, v, &d))
+            {
+                /* out of predicted candidates: this one plus the next few */
+                cand[0] = v;
+                *peek = *dsfmtState;
+                for (k = 1; k < p1SpecCand; ++k)
+                {
+                    cand[k] = (real)mwXrandom(peek, 0.0, 1.0) * v_esc;
+                    (void) mwXrandom(peek, 0.0, 1.0);
+                }
+                p1CacheFill(&cache, cand, p1SpecCand, r, comp1, comp2, isDark);
+                d = p1CacheGet(&cache, v, r, comp1, comp2, isDark);
+            }
+
+            if(mw_fabs(d / dist_max) > u)
+            {
+                break;
+            }
+
+            if(counter > 1000)
+            {
+                v = 0;
+                break;
+            }
+            else
+            {
+                counter++;
+            }
+        }
+        mwFreeA(peek);
+        free(cand);
+        free(cache.v);
+        free(cache.d);
+        return v;
+    }
 
     real dist_max = max_finder(dist_fun, r, comp1, comp2, isDark, 0.0, 0.5 * v_esc, v_esc, 10, 1.0e-2);
     while(1)

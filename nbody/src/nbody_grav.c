@@ -22,6 +22,7 @@
 #include "nbody_priv.h"
 #include "nbody_util.h"
 #include "nbody_grav.h"
+#include "nbody_grav_simd.h"
 #include "milkyway_util.h"
 
 #ifdef _OPENMP
@@ -39,6 +40,55 @@
  *     mapForceBody(). Measurably better with the inline, but only
  *     slightly.
  */
+
+/* Gravity of one accepted node (body or far-enough cell, never the body
+ * itself) on a body at distance dr (drSq = mw_sqrv(dr)): Plummer-softened
+ * monopole plus, for a cell with useQuad, the quadrupole term. Shared by
+ * both tree walks so they do identical arithmetic. */
+static inline void nbGravityTerm(int quadTerm, real mass, real eps2, const NBodyQuadMatrix* quad,
+                                 mwvector dr, real drSq, mwvector* acc)
+{
+    real drab, phii, mor3;
+
+    /* Compute gravity */
+    drSq += eps2;
+    drab = mw_sqrt(drSq);
+    phii = mass / drab;
+    mor3 = phii / drSq;
+
+    acc->x += mor3 * dr.x;
+    acc->y += mor3 * dr.y;
+    acc->z += mor3 * dr.z;
+
+    if (quadTerm)          /* if cell, add quad term */
+    {
+        real dr5inv, drQdr, phiQ;
+        mwvector Qdr = ZERO_VECTOR;
+
+        /* form Q * dr */
+        Qdr.x = quad->xx * dr.x + quad->xy * dr.y + quad->xz * dr.z;
+        Qdr.y = quad->xy * dr.x + quad->yy * dr.y + quad->yz * dr.z;
+        Qdr.z = quad->xz * dr.x + quad->yz * dr.y + quad->zz * dr.z;
+
+
+        /* form dr * Q * dr */
+        drQdr = Qdr.x * dr.x + Qdr.y * dr.y + Qdr.z * dr.z;
+
+        dr5inv = 1.0 / (sqr(drSq) * drab);  /* form dr^-5 */
+
+        /* get quad. part of phi */
+        phiQ = 2.5 * (dr5inv * drQdr) / drSq;
+
+        acc->x += phiQ * dr.x;
+        acc->y += phiQ * dr.y;
+        acc->z += phiQ * dr.z;
+
+        /* acceleration */
+        acc->x -= dr5inv * Qdr.x;
+        acc->y -= dr5inv * Qdr.y;
+        acc->z -= dr5inv * Qdr.z;
+    }
+}
 
 static inline mwvector nbGravity(const NBodyCtx* ctx, NBodyState* st, const Body* p)
 {
@@ -63,54 +113,10 @@ static inline mwvector nbGravity(const NBodyCtx* ctx, NBodyState* st, const Body
         {
             if (mw_likely((const Body*) q != p))   /* self-interaction? */
             {
-                real drab, phii, mor3;
-
-                /* Compute gravity */
-                if (isCell(q))
-                {
-                    drSq += eps2_min;
-                }
-                else
-                {
-                    int q_index = ((const Body*) q)->eps2Index;
-                    drSq += eps2_array[q_index * eps2_size + p_index]; /* swapping p and q yields the same value in eps2 */
-                }
-                drab = mw_sqrt(drSq);
-                phii = Mass(q) / drab;
-                mor3 = phii / drSq;
-
-                acc0.x += mor3 * dr.x;
-                acc0.y += mor3 * dr.y;
-                acc0.z += mor3 * dr.z;
-
-                if (ctx->useQuad && isCell(q))          /* if cell, add quad term */
-                {
-                    real dr5inv, drQdr, phiQ;
-                    mwvector Qdr = ZERO_VECTOR;
-
-                    /* form Q * dr */
-                    Qdr.x = Quad(q).xx * dr.x + Quad(q).xy * dr.y + Quad(q).xz * dr.z;
-                    Qdr.y = Quad(q).xy * dr.x + Quad(q).yy * dr.y + Quad(q).yz * dr.z;
-                    Qdr.z = Quad(q).xz * dr.x + Quad(q).yz * dr.y + Quad(q).zz * dr.z;
-
-
-                    /* form dr * Q * dr */
-                    drQdr = Qdr.x * dr.x + Qdr.y * dr.y + Qdr.z * dr.z;
-
-                    dr5inv = 1.0 / (sqr(drSq) * drab);  /* form dr^-5 */
-
-                    /* get quad. part of phi */
-                    phiQ = 2.5 * (dr5inv * drQdr) / drSq;
-
-                    acc0.x += phiQ * dr.x;
-                    acc0.y += phiQ * dr.y;
-                    acc0.z += phiQ * dr.z;
-
-                    /* acceleration */
-                    acc0.x -= dr5inv * Qdr.x;
-                    acc0.y -= dr5inv * Qdr.y;
-                    acc0.z -= dr5inv * Qdr.z;
-                }
+                /* swapping p and q yields the same value in eps2 */
+                const real eps2 = isCell(q) ? eps2_min
+                                            : eps2_array[((const Body*) q)->eps2Index * eps2_size + p_index];
+                nbGravityTerm(ctx->useQuad && isCell(q), Mass(q), eps2, &Quad(q), dr, drSq, &acc0);
             }
             else
             {
@@ -136,9 +142,201 @@ static inline mwvector nbGravity(const NBodyCtx* ctx, NBodyState* st, const Body
     return acc0;
 }
 
+/* ----- Linearised tree for the force walk -----
+ *
+ * The walk is limited by memory access, not arithmetic: it follows the
+ * More/Next links through cells (allocated in insertion order) and leaf
+ * Body structs (in bodytab, in generation order), so nearly every node
+ * visit touches a different, unrelated cache line.
+ *
+ * Each step the tree is copied into a flat array in depth-first
+ * (pre-)order, holding only what the walk reads: position, rcrit2, mass,
+ * softening index and the index to continue at after accepting the node
+ * (its subtree's end). Opening a cell is then "idx + 1" and accepting a
+ * node "idx = next": the walk streams through memory in nearly linear
+ * order. Quadrupole moments, needed only by accepted cells, sit in a
+ * parallel array. The bodies are also processed in this order, so
+ * neighbouring bodies (and each OpenMP chunk) walk nearly the same nodes
+ * while they are cached. */
+static int nbLinGrow(NBLinTree* t)
+{
+    int cap = t->cap ? 2 * t->cap : 4096;
+    NBLinNode* nn = (NBLinNode*) realloc(t->node, (size_t) cap * sizeof(NBLinNode));
+    if (!nn)
+        return 1;
+    t->node = nn;
+    NBodyQuadMatrix* nq = (NBodyQuadMatrix*) realloc(t->quad, (size_t) cap * sizeof(NBodyQuadMatrix));
+    if (!nq)
+        return 1;
+    t->quad = nq;
+    t->cap = cap;
+    return 0;
+}
+
+/* Append q's subtree in pre-order. A cell's children are More(q), then
+ * Next() of each, up to Next(q) (how the tree is threaded). */
+static int nbLinEmit(NBLinTree* t, const NBodyNode* q, const Body* bodies, int nbody, int depth)
+{
+    if (depth > 512 || (t->n == t->cap && nbLinGrow(t)))
+        return 1;
+    const int idx = t->n++;
+    NBLinNode* ln = &t->node[idx];
+    ln->x = Pos(q).x;
+    ln->y = Pos(q).y;
+    ln->z = Pos(q).z;
+    ln->mass = Mass(q);
+    if (isBody(q))
+    {
+        const ptrdiff_t bi = (const Body*) q - bodies;
+        if (bi < 0 || bi >= nbody || t->nOrder >= nbody)
+            return 1;
+        ln->rcrit2 = 0.0;
+        ln->body = (int) bi;
+        ln->eps2Index = ((const Body*) q)->eps2Index;
+        ln->next = idx + 1;
+        t->order[t->nOrder++] = (int) bi;
+        return 0;
+    }
+
+    ln->rcrit2 = Rcrit2(q);
+    ln->body = -1;
+    ln->eps2Index = 0;
+    t->quad[idx] = Quad(q);
+    {
+        const NBodyNode* end = Next(q);
+        const NBodyNode* c = More(q);
+        while (c != end)
+        {
+            if (!c || nbLinEmit(t, c, bodies, nbody, depth + 1))
+                return 1;
+            c = Next(c);
+        }
+    }
+    t->node[idx].next = t->n;   /* t->node may have moved: re-index */
+    return 0;
+}
+
+/* Build the linear tree for this step; NULL = use the pointer walk. */
+static const NBLinTree* nbLinTreeBuild(const NBodyState* st)
+{
+    static int enabled = -1;
+    static NBLinTree t = { NULL, NULL, NULL, 0, 0, 0, 0 };
+    const NBodyNode* root = (const NBodyNode*) st->tree.root;
+
+    if (enabled < 0)
+    {
+        const char* e = getenv("NBODY_CPU_LINEAR_TREE");
+        enabled = e ? (atoi(e) != 0) : 1;
+    }
+    if (!enabled || !root)
+        return NULL;
+
+    if (st->nbody > t.orderCap)
+    {
+        int* o = (int*) realloc(t.order, (size_t) st->nbody * sizeof(int));
+        if (!o)
+            return NULL;
+        t.order = o;
+        t.orderCap = st->nbody;
+    }
+    t.n = 0;
+    t.nOrder = 0;
+    if (nbLinEmit(&t, root, st->bodytab, st->nbody, 0) || t.nOrder != st->nbody)
+        return NULL;
+    return &t;
+}
+
+static inline mwvector nbGravityLinear(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t,
+                                       int self, const Body* p)
+{
+    mwbool skipSelf = FALSE;
+
+    mwvector pos0 = Pos(p);
+    mwvector acc0 = ZERO_VECTOR;
+
+    const real* eps2_array = ctx->eps2;
+    const int eps2_size = (int) ctx->eps2_size;
+    const real eps2_min = ctx->eps2_min;         /* minimum softening for tree cells */
+    const int p_index = p->eps2Index;            /* cached once at setup */
+    const int useQuad = ctx->useQuad;
+
+    const NBLinNode* nodes = t->node;
+    const int end = t->n;
+    int idx = 0;                                 /* root */
+
+    while (idx < end)
+    {
+        const NBLinNode* q = &nodes[idx];
+        mwvector dr = pos0;                      /* dr = Pos(q) - pos0, as mw_subv */
+        dr.x = q->x - pos0.x;
+        dr.y = q->y - pos0.y;
+        dr.z = q->z - pos0.z;
+        const real drSq = mw_sqrv(dr);
+
+        if (q->body >= 0 || (drSq >= q->rcrit2))   /* body, or cell far enough away */
+        {
+            if (mw_likely(q->body != self))
+            {
+                const int cell = (q->body < 0);
+                const real eps2 = cell ? eps2_min : eps2_array[q->eps2Index * eps2_size + p_index];
+                nbGravityTerm(useQuad && cell, q->mass, eps2, &t->quad[idx], dr, drSq, &acc0);
+            }
+            else
+            {
+                skipSelf = TRUE;
+            }
+            idx = q->next;
+        }
+        else
+        {
+            idx = idx + 1;                       /* open the cell: first child */
+        }
+    }
+
+    if (!skipSelf)
+    {
+        /* If a body does not encounter itself in its traversal of the
+         * tree, it is "tree incest" */
+
+        nbReportTreeIncest(ctx, st);
+    }
+
+    return acc0;
+}
+
+/* External potential (and LMC) part of a body's acceleration, added to its
+ * tree gravity a; as in nbMapForceBody's switch. */
+static inline mwvector nbAddExternalAcc(const NBodyCtx* ctx, NBodyState* st, const Body* b, mwvector a,
+                                        real barTime, int lmcfunction, mwvector LMCx,
+                                        real lmcmass, real lmcscale, real lmcscale2)
+{
+    mwvector externAcc;
+    switch (ctx->potentialType)
+    {
+        case EXTERNAL_POTENTIAL_DEFAULT:
+            externAcc = mw_addv(nbExtAcceleration(&ctx->pot, Pos(b), barTime),
+                                LMCAcceleration(lmcfunction, Pos(b), LMCx, lmcmass, lmcscale, lmcscale2));
+            mw_incaddv(a, externAcc);
+            return a;
+
+        case EXTERNAL_POTENTIAL_NONE:
+            return a;
+
+        case EXTERNAL_POTENTIAL_CUSTOM_LUA:
+            nbEvalPotentialClosure(st, Pos(b), &externAcc);
+            mw_incaddv(externAcc, LMCAcceleration(lmcfunction, Pos(b), LMCx, lmcmass, lmcscale, lmcscale2));
+            mw_incaddv(a, externAcc);
+            return a;
+
+        default:
+            mw_fail("Bad external potential type: %d\n", ctx->potentialType);
+    }
+    return a;
+}
+
 static inline void nbMapForceBody(const NBodyCtx* ctx, NBodyState* st)
 {
-    int i;
+    int i, k;
     const int nbody = st->nbody;  /* Prevent reload on each loop */
     mwvector LMCx = ZERO_VECTOR;
     mwvector a = ZERO_VECTOR, externAcc = ZERO_VECTOR;
@@ -169,11 +367,45 @@ static inline void nbMapForceBody(const NBodyCtx* ctx, NBodyState* st)
 	    lmcscale2 = 1.0;
     }
 
-  #ifdef _OPENMP
-    #pragma omp parallel for private(i, b, a, externAcc) shared(bodies, accels) schedule(dynamic, 4096 / sizeof(accels[0]))
-  #endif
-    for (i = 0; i < nbody; ++i)      /* get force on each body */
+    const NBLinTree* lin = nbLinTreeBuild(st);   /* NULL: pointer walk */
+    const int* order = lin ? lin->order : NULL;
+  #define NB_GRAVITY(c, s, idx, b) (lin ? nbGravityLinear((c), (s), lin, (idx), (b)) : nbGravity((c), (s), (b)))
+
+    if (lin)
     {
+        int w = 1;
+        const NBGravGroupFn groupFn = nbGravGroupFn(&w);
+        if (groupFn)
+        {
+            const int ngroups = (nbody + w - 1) / w;
+            const int chunk = 128 / w;   /* 128 bodies per OpenMP chunk */
+            int g;
+          #ifdef _OPENMP
+            #pragma omp parallel for private(g) schedule(dynamic, chunk)
+          #endif
+            for (g = 0; g < ngroups; ++g)
+            {
+                mwvector ag[8];
+                const int nl = (nbody - w * g < w) ? nbody - w * g : w;
+                int l;
+                groupFn(ctx, st, lin, &order[w * g], nl, ag);
+                for (l = 0; l < nl; ++l)
+                {
+                    const int bi = order[w * g + l];
+                    accels[bi] = nbAddExternalAcc(ctx, st, &bodies[bi], ag[l], barTime,
+                                                  lmcfunction, LMCx, lmcmass, lmcscale, lmcscale2);
+                }
+            }
+            return;
+        }
+    }
+
+  #ifdef _OPENMP
+    #pragma omp parallel for private(i, k, b, a, externAcc) shared(bodies, accels) schedule(dynamic, 4096 / sizeof(accels[0]))
+  #endif
+    for (k = 0; k < nbody; ++k)      /* get force on each body */
+    {
+        i = order ? order[k] : k;
         /* Repeat the base hackGrav part in each case or else GCC's
          * -funswitch-loops doesn't happen. Without that this constant
          * gets checked on every body on every step which is dumb.  */
@@ -182,7 +414,7 @@ static inline void nbMapForceBody(const NBodyCtx* ctx, NBodyState* st)
             case EXTERNAL_POTENTIAL_DEFAULT:
                 //mw_printf("DEFAULT POTENTIAL - TREE\n");
                 b = &bodies[i];
-                a = nbGravity(ctx, st, b);
+                a = NB_GRAVITY(ctx, st, i, b);
                 externAcc = mw_addv(nbExtAcceleration(&ctx->pot, Pos(b), barTime), LMCAcceleration(lmcfunction, Pos(b), LMCx, lmcmass, lmcscale, lmcscale2));
                 /** WARNING!: Adding any code to this section may cause the checkpointing to randomly bug out. I'm not
                     sure what causes this, but if you ever plan to add another gravity calculation outside of a new potential,
@@ -201,12 +433,12 @@ static inline void nbMapForceBody(const NBodyCtx* ctx, NBodyState* st)
 
             case EXTERNAL_POTENTIAL_NONE:
                 //mw_printf("NULL POTENTIAL - TREE\n");
-                accels[i] = nbGravity(ctx, st, &bodies[i]);
+                accels[i] = NB_GRAVITY(ctx, st, i, &bodies[i]);
                 break;
 
             case EXTERNAL_POTENTIAL_CUSTOM_LUA:
                 //mw_printf("CUSTOM POTENTIAL - TREE\n");
-                a = nbGravity(ctx, st, &bodies[i]);
+                a = NB_GRAVITY(ctx, st, i, &bodies[i]);
                 nbEvalPotentialClosure(st, Pos(&bodies[i]), &externAcc);
                 mw_incaddv(externAcc, LMCAcceleration(lmcfunction, Pos(&bodies[i]), LMCx, lmcmass, lmcscale, lmcscale2));
                 mw_incaddv(a, externAcc);
@@ -219,6 +451,8 @@ static inline void nbMapForceBody(const NBodyCtx* ctx, NBodyState* st)
         }
     }
 }
+
+#undef NB_GRAVITY
 
 static mwvector nbGravity_Exact(const NBodyCtx* ctx, NBodyState* st, const Body* p)
 {

@@ -30,6 +30,11 @@ extern "C" {
 /* compute force on all the bodies */
 NBodyStatus nbGravMap(const NBodyCtx* ctx, NBodyState* st);
 
+/* SIMD variant of the CPU tree walk: "auto" (or NULL), "none", "avx2",
+ * "avx512" or "asimd". Returns nonzero for an unknown name. A variant
+ * this build or CPU can't run falls back to auto, with a warning. */
+int nbSetCPUSimd(const char* name);
+
 #ifdef __cplusplus
 }
 #endif
