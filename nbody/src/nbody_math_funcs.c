@@ -292,66 +292,111 @@ real ComplementaryErrorFuncApprox(real x)
 //First and second derivative functions from mixeddwarf
 
 /*      GENERAL PURPOSE DERIVATIVE, INTEGRATION, MAX FINDING, ROOT FINDING, AND ARRAY SHUFFLER FUNCTIONS        */
-real first_derivative(real (*func)(const Dwarf*, real), real x, const Dwarf* comp1)
-{
-    /* centered 5-point stencil when it stays in-domain; near the origin, switch to a forward stencil so probes never go negative.*/
-    const real h = 0.001;
+/* The 5-point stencils, split into "probe points" and "combination" so a
+ * caller that needs both derivatives of the same function at the same x
+ * (the dwarf distribution-function integrand) can evaluate the probes
+ * once. The derivative stencils share their radii: centered, the first
+ * derivative probes x-2h, x-h, x+h, x+2h and the second those plus x;
+ * forward, both probe x .. x+4h. The probe expressions below are the
+ * ones the stencils always used, and the profile functions are pure, so
+ * a shared value is bit-identical to a separate call.
+ *
+ * f[] layout: centered f[0..4] = x-2h, x-h, x, x+h, x+2h
+ *             forward  f[0..4] = x, x+h, x+2h, x+3h, x+4h */
+#define NB_DERIV_H 0.001
 
-    if (x >= 2.0 * h)
+/* centered 5-point stencil when it stays in-domain; near the origin, switch to a forward stencil so probes never go negative.*/
+int derivative_centered(real x)
+{
+    const real h = NB_DERIV_H;
+    return (x >= 2.0 * h);
+}
+
+/* Evaluate all five probes; returns derivative_centered(x). */
+int derivative_stencil(real (*func)(const Dwarf*, real), real x, const Dwarf* comp1, real f[5])
+{
+    const real h = NB_DERIV_H;
+    if (derivative_centered(x))
     {
-        real p1 =   1.0 * (*func)(comp1, (x - 2.0 * h));
-        real p2 = - 8.0 * (*func)(comp1, (x - h) );
-        real p3 = - 1.0 * (*func)(comp1, (x + 2.0 * h));
-        real p4 =   8.0 * (*func)(comp1, (x + h));
+        f[0] = (*func)(comp1, (x - 2.0 * h));
+        f[1] = (*func)(comp1, (x - h));
+        f[2] = (*func)(comp1, (x));
+        f[3] = (*func)(comp1, (x + h));
+        f[4] = (*func)(comp1, (x + 2.0 * h));
+        return 1;
+    }
+    f[0] = (*func)(comp1, x);
+    f[1] = (*func)(comp1, x + h);
+    f[2] = (*func)(comp1, x + 2.0 * h);
+    f[3] = (*func)(comp1, x + 3.0 * h);
+    f[4] = (*func)(comp1, x + 4.0 * h);
+    return 0;
+}
+
+real first_derivative_from(const real f[5], int centered)
+{
+    const real h = NB_DERIV_H;
+    if (centered)
+    {
+        real p1 =   1.0 * f[0];   /* x - 2h */
+        real p2 = - 8.0 * f[1];   /* x - h  */
+        real p3 = - 1.0 * f[4];   /* x + 2h */
+        real p4 =   8.0 * f[3];   /* x + h  */
         return (p1 + p2 + p3 + p4) * inv(12.0 * h);
     }
 
     /* Forward 5-point first derivative, O(h^4) */
-    real f0 = (*func)(comp1, x);
-    real f1 = (*func)(comp1, x + h);
-    real f2 = (*func)(comp1, x + 2.0 * h);
-    real f3 = (*func)(comp1, x + 3.0 * h);
-    real f4 = (*func)(comp1, x + 4.0 * h);
-    return (-25.0 * f0 + 48.0 * f1 - 36.0 * f2 + 16.0 * f3 - 3.0 * f4) * inv(12.0 * h);
+    return (-25.0 * f[0] + 48.0 * f[1] - 36.0 * f[2] + 16.0 * f[3] - 3.0 * f[4]) * inv(12.0 * h);
+}
+
+real second_derivative_from(const real f[5], int centered)
+{
+    const real h = NB_DERIV_H;
+    if (centered)
+    {
+        real p1 = - 1.0 * f[4];   /* x + 2h */
+        real p2 =  16.0 * f[3];   /* x + h  */
+        real p3 = -30.0 * f[2];   /* x      */
+        real p4 =  16.0 * f[1];   /* x - h  */
+        real p5 = - 1.0 * f[0];   /* x - 2h */
+        return (p1 + p2 + p3 + p4 + p5) * inv(12.0 * h * h);
+    }
+
+    /* Forward 5-point second derivative, O(h^3) */
+    return (35.0 * f[0] - 104.0 * f[1] + 114.0 * f[2] - 56.0 * f[3] + 11.0 * f[4]) * inv(12.0 * h * h);
+}
+
+real first_derivative(real (*func)(const Dwarf*, real), real x, const Dwarf* comp1)
+{
+    const real h = NB_DERIV_H;
+    real f[5];
+    const int centered = derivative_centered(x);
+    if (centered)
+    {
+        /* the centre point isn't part of this stencil */
+        f[0] = (*func)(comp1, (x - 2.0 * h));
+        f[1] = (*func)(comp1, (x - h));
+        f[2] = 0.0;
+        f[3] = (*func)(comp1, (x + h));
+        f[4] = (*func)(comp1, (x + 2.0 * h));
+    }
+    else
+    {
+        derivative_stencil(func, x, comp1, f);
+    }
+    return first_derivative_from(f, centered);
 }
 
 real second_derivative(real (*func)(const Dwarf*, real), real x, const Dwarf* comp1)
 {
     /* Same domain handling as first_derivative: centered away from 0, forward near 0. */
-    const real h = 0.001;
-
-    if (x >= 2.0 * h)
-    {
-        real p1 = - 1.0 * (*func)(comp1, (x + 2.0 * h));
-        real p2 =  16.0 * (*func)(comp1, (x + h));
-        real p3 = -30.0 * (*func)(comp1, (x));
-        real p4 =  16.0 * (*func)(comp1, (x - h));
-        real p5 = - 1.0 * (*func)(comp1, (x - 2.0 * h));
-        return (p1 + p2 + p3 + p4 + p5) * inv(12.0 * h * h);
-    }
-
-    /* Forward 5-point second derivative, O(h^3) */
-    real f0 = (*func)(comp1, x);
-    real f1 = (*func)(comp1, x + h);
-    real f2 = (*func)(comp1, x + 2.0 * h);
-    real f3 = (*func)(comp1, x + 3.0 * h);
-    real f4 = (*func)(comp1, x + 4.0 * h);
-    return (35.0 * f0 - 104.0 * f1 + 114.0 * f2 - 56.0 * f3 + 11.0 * f4) * inv(12.0 * h * h);
+    real f[5];
+    const int centered = derivative_stencil(func, x, comp1, f);
+    return second_derivative_from(f, centered);
 }
 
-real gauss_quad(real (*func)(real, const Dwarf*, const Dwarf*, real, mwbool), real lower, real upper, const Dwarf* comp1, const Dwarf* comp2, real energy, mwbool isDark)
+real* gauss_quad_nodes(real lower, real upper, int* nIterOut)
 {
-    /*This is a guassian quadrature routine. It will test to always integrate from the lower to higher of the two limits.
-     * If switching the order of the limits was needed to do this then the negative of the integral is returned.
-     *
-     * Restructured for parallel evaluation: the node positions are
-     * enumerated first with EXACTLY the same arithmetic the original
-     * sequential loop used, the (pure) integrand is then evaluated at
-     * every node in parallel, and finally the partial terms are
-     * accumulated in the original order. Bit-identical to the
-     * sequential version for any thread count; only wall time changes.
-     */
-    real intv = 0.0;//initial value of integral
     real a = 0.0, b = 0.0;
 
     if(lower > upper)
@@ -374,9 +419,6 @@ real gauss_quad(real (*func)(real, const Dwarf*, const Dwarf*, real, mwbool), re
 
     real coef2 = (lowerg + upperg) / 2.0;//initializes the first coeff to change the function limits
     real coef1 = (upperg - lowerg) / 2.0;//initializes the second coeff to change the function limits
-    const real c1 = 5.0 / 9.0;
-    const real c2 = 8.0 / 9.0;
-    const real c3 = 5.0 / 9.0;
     const real x1 = -sqrt(3.0 / 5.0);
     const real x2 __attribute__((unused)) = 0.00000000000;
     const real x3 = sqrt(3.0 / 5.0);
@@ -388,14 +430,14 @@ real gauss_quad(real (*func)(real, const Dwarf*, const Dwarf*, real, mwbool), re
     /* ---- pass 1: enumerate nodes (same arithmetic, no evaluations) ---- */
     int cap = 1024, nIter = 0;
     real* nx = (real*) malloc((size_t) cap * 4 * sizeof(real));
-    if (!nx) return 0.0;
+    if (!nx) return NULL;
     while (1)
     {
         if (nIter == cap)
         {
             cap *= 2;
             real* nx2 = (real*) realloc(nx, (size_t) cap * 4 * sizeof(real));
-            if (!nx2) { free(nx); return 0.0; }
+            if (!nx2) { free(nx); return NULL; }
             nx = nx2;
         }
         nx[4*nIter + 0] = x1n;
@@ -445,6 +487,47 @@ real gauss_quad(real (*func)(real, const Dwarf*, const Dwarf*, real, mwbool), re
 
 
     }
+    *nIterOut = nIter;
+    return nx;
+}
+
+real gauss_quad_sum(const real* nx, int nIter, const real* fv, real lower, real upper)
+{
+    const real c1 = 5.0 / 9.0;
+    const real c2 = 8.0 / 9.0;
+    const real c3 = 5.0 / 9.0;
+    real intv = 0.0;//initial value of integral
+    for (int it = 0; it < nIter; ++it)
+    {
+        real cf = nx[4*it + 3];
+        intv = intv + c1 * fv[3*it + 0] * cf +
+                      c2 * fv[3*it + 1] * cf + 
+                      c3 * fv[3*it + 2] * cf;
+    }
+
+    if(lower > upper)
+    {
+        intv *= -1.0;
+    }
+
+    return intv;
+}
+
+real gauss_quad(real (*func)(real, const Dwarf*, const Dwarf*, real, mwbool), real lower, real upper, const Dwarf* comp1, const Dwarf* comp2, real energy, mwbool isDark)
+{
+    /*This is a guassian quadrature routine. It will test to always integrate from the lower to higher of the two limits.
+     * If switching the order of the limits was needed to do this then the negative of the integral is returned.
+     *
+     * Restructured for parallel evaluation: the node positions are
+     * enumerated first with EXACTLY the same arithmetic the original
+     * sequential loop used, the (pure) integrand is then evaluated at
+     * every node in parallel, and finally the partial terms are
+     * accumulated in the original order. Bit-identical to the
+     * sequential version for any thread count; only wall time changes.
+     */
+    int nIter = 0;
+    real* nx = gauss_quad_nodes(lower, upper, &nIter);
+    if (!nx) return 0.0;
 
     /* ---- pass 2: evaluate the integrand at all nodes in parallel ----
      * (*func) is pure; results land in per-node slots, so the outcome
@@ -461,20 +544,8 @@ real gauss_quad(real (*func)(real, const Dwarf*, const Dwarf*, real, mwbool), re
     }
 
     /* ---- pass 3: accumulate in the original sequential order ---- */
-    for (int it = 0; it < nIter; ++it)
-    {
-        real cf = nx[4*it + 3];
-        intv = intv + c1 * fv[3*it + 0] * cf +
-                      c2 * fv[3*it + 1] * cf + 
-                      c3 * fv[3*it + 2] * cf;
-    }
+    real intv = gauss_quad_sum(nx, nIter, fv, lower, upper);
     free(fv);
     free(nx);
-
-    if(lower > upper)
-    {
-        intv *= -1.0;
-    }
-
     return intv;
 }
