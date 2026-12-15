@@ -67,7 +67,7 @@ static int nbSimdBuilt(NBSimdKind k)
     switch ((int) k)
     {
         case NB_SIMD_NONE:   return 1;
-        case NB_SIMD_SSE2:   return NB_GRAV_SSE;
+        case NB_SIMD_SSE2:   return NB_GRAV_SSE2;
         case NB_SIMD_AVX2:   return NB_GRAV_AVX2;
         case NB_SIMD_AVX512: return NB_GRAV_AVX512;
         case NB_SIMD_ASIMD:  return NB_GRAV_ASIMD;
@@ -80,7 +80,7 @@ static int nbSimdSupported(NBSimdKind k)
 {
     if (!nbSimdBuilt(k))
         return 0;
-  #if NB_GRAV_AVX2 || NB_GRAV_AVX512 || NB_GRAV_SSE
+  #if NB_GRAV_AVX2 || NB_GRAV_AVX512 || NB_GRAV_SSE2
     __builtin_cpu_init();
     switch ((int) k)
     {
@@ -166,7 +166,7 @@ NBGravGroupFn nbGravGroupFn(int* width)
 {
     switch ((int) nbSimdResolve())
     {
-      #if NB_GRAV_SSE
+      #if NB_GRAV_SSE2
         case NB_SIMD_SSE2:
             *width = 2;
             return nbGravityLinearSse;

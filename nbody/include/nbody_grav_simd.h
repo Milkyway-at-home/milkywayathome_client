@@ -73,11 +73,11 @@ typedef struct
  * selection: nbody_grav_simd.c. Chosen with --simd (nbSetCPUSimd); by
  * default the best one the build and CPU support */
 #if DOUBLEPREC && defined(__GNUC__) && defined(__x86_64__)
-  #define NB_GRAV_SSE 1
+  #define NB_GRAV_SSE2 1
   #define NB_GRAV_AVX2 1
   #define NB_GRAV_AVX512 1
 #else
-  #define NB_GRAV_SSE 0
+  #define NB_GRAV_SSE2 0
   #define NB_GRAV_AVX2 0
   #define NB_GRAV_AVX512 0
 #endif
@@ -100,7 +100,7 @@ typedef void (*NBGravGroupFn)(const NBodyCtx* ctx, NBodyState* st, const NBLinTr
 void nbGravityLinearAvx2(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t,
                          const int* self, int nl, mwvector* acc);     /* width 4 */
 #endif
-#if NB_GRAV_SSE
+#if NB_GRAV_SSE2
 void nbGravityLinearSse(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t,
                         const int* self, int nl, mwvector* acc);      /* width 2 */
 #endif

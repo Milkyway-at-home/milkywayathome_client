@@ -30,11 +30,12 @@
 #include "nbody_util.h"
 #include "nbody_grav_simd.h"
 
-#if NB_GRAV_SSE
+#if NB_GRAV_SSE2
 
 #include <emmintrin.h>
 
 /* acc[l] for the nl (1..2) bodies self[0..nl-1]. */
+__attribute__((target("sse2")))
 void nbGravityLinearSse(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t,
                         const int* self, int nl, mwvector* acc)
 {
@@ -189,4 +190,4 @@ void nbGravityLinearSse(const NBodyCtx* ctx, NBodyState* st, const NBLinTree* t,
     }
 }
 
-#endif /* NB_GRAV_SSE */
+#endif /* NB_GRAV_SSE2 */
