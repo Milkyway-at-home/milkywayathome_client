@@ -63,7 +63,7 @@ typedef struct
  *
  * Variants (group width):
  *   none    scalar linear walk
- *   sse4    x86-64 SSE4.1, 2 bodies in one __m128d
+ *   sse2    x86-64 baseline SSE2, 2 bodies in one __m128d
  *   avx2    x86-64, 4 bodies in one __m256d
  *   avx512  x86-64 AVX-512F+VL, 8 bodies in one __m512d
  *   asimd   AArch64 Advanced SIMD, 4 bodies in two float64x2_t
@@ -71,8 +71,7 @@ typedef struct
  * Kernels: nbody_grav_sse.c, nbody_grav_avx2.c, nbody_grav_avx512.c,
  * nbody_grav_asimd.c;
  * selection: nbody_grav_simd.c. Chosen with --simd (nbSetCPUSimd); by
- * default the best one the build and CPU support. NBODY_CPU_SIMD (a
- * variant name, or 0 = none) is the default when --simd is not given. */
+ * default the best one the build and CPU support */
 #if DOUBLEPREC && defined(__GNUC__) && defined(__x86_64__)
   #define NB_GRAV_SSE 1
   #define NB_GRAV_AVX2 1
